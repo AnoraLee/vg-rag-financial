@@ -1,0 +1,6 @@
+name: vg_rag
+mode: vg_rag
+dataset: financebench
+top_k: 5
+max_steps: 3
+description: Verifier-Guided Multi-Step RAG with rule-based verification (R1-R5).

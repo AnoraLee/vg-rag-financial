@@ -1,0 +1,6 @@
+name: baseline
+mode: baseline
+dataset: financebench
+top_k: 5
+max_steps: 1
+description: Single-step Hybrid RAG baseline without verifier.

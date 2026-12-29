@@ -1,0 +1,8 @@
+r1_period_entity_scope: true
+r2_unit_scale: true
+r3_numerical_grounding: true
+r4_symbolic_arithmetic: true
+r5_section_note_completeness: true
+relative_tolerance: 0.01
+absolute_tolerance: 0.0001
+auto_correct_r4_only: true
