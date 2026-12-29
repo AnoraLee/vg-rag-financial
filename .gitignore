@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project data, local vector store, and experiment artifacts
+data/raw/
+data/processed/
+storage/
+outputs/
+*.parquet
+*.pdf
