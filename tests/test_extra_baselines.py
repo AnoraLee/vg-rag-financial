@@ -7,7 +7,12 @@ from typing import Any
 import pytest
 
 from vg_rag.config import VerifierRulesConfig
-from vg_rag.eval.selective import is_answered, selective_summary
+from vg_rag.eval.selective import (
+    format_outcome_matrix,
+    is_answered,
+    outcome,
+    selective_summary,
+)
 from vg_rag.pipeline import VerifierGuidedRAGPipeline
 from vg_rag.pipeline.extra_baselines import (
     ClosedBookPipeline,
@@ -242,3 +247,26 @@ def test_selective_summary_with_no_numeric_question_reports_none() -> None:
     assert summary["coverage"] is None
     assert summary["accuracy"] is None
     assert summary["selective_accuracy"] is None
+
+
+def test_outcome_matrix_shows_each_question_under_each_run() -> None:
+    checked = [
+        _result("n1", "vg_rag", 100.0, verified=True),  # answered, correct
+        _result("n2", "vg_rag", 250.0, verified=True),  # answered, wrong
+        _result("n3", "vg_rag", 100.0, verified=False),  # right number, but refused
+        _result("p1", "vg_rag", None, verified=True),  # prose gold answer: no row
+    ]
+    unchecked = [_result("n1", "baseline", 100.0, verified=False)]
+
+    assert outcome(_samples()[0], checked[0]) == "correct"
+    assert outcome(_samples()[2], checked[2]) == "refused"
+    assert outcome(_samples()[-1], checked[3]) is None
+
+    lines = format_outcome_matrix(_samples(), [("a", checked), ("b", unchecked)]).splitlines()
+
+    assert lines[0] == "| Question | Gold | a | b |"
+    assert lines[2:] == [
+        "| n1 | 100 | C | C |",
+        "| n2 | 100 | W | - |",
+        "| n3 | 100 | R | - |",
+    ]

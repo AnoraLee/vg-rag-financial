@@ -22,6 +22,30 @@ def is_answered(result: RAGResult) -> bool:
     return result.mode in NO_FINAL_CHECK_MODES or result.verified
 
 
+def outcome(
+    sample: EvalSample,
+    result: RAGResult,
+    rel_tol: float = 0.02,
+    abs_tol: float = 0.05,
+) -> str | None:
+    """How one run ended on one question: "correct", "wrong" or "refused".
+
+    None when the question has no numeric gold answer, so it is not counted.
+    """
+    gold_num = sample.gold_numeric
+    if gold_num is None:
+        gold_num = _try_parse_numeric(sample.gold_answer)
+    if gold_num is None:
+        return None
+    if not is_answered(result):
+        return "refused"
+    pred_num = result.final_numeric
+    if pred_num is None:
+        pred_num = extract_numeric_answer(result.final_answer)
+    matched = numerical_match(pred_num, gold_num, rel_tol=rel_tol, abs_tol=abs_tol)
+    return "correct" if matched else "wrong"
+
+
 def selective_summary(
     samples: list[EvalSample],
     results: list[RAGResult],
@@ -38,22 +62,12 @@ def selective_summary(
         sample = sample_map.get(res.sample_id)
         if sample is None:
             continue
-        gold_num = sample.gold_numeric
-        if gold_num is None:
-            gold_num = _try_parse_numeric(sample.gold_answer)
-        if gold_num is None:
+        ended = outcome(sample, res, rel_tol=rel_tol, abs_tol=abs_tol)
+        if ended is None:
             continue
-
         total += 1
-        if not is_answered(res):
-            continue
-        answered += 1
-
-        pred_num = res.final_numeric
-        if pred_num is None:
-            pred_num = extract_numeric_answer(res.final_answer)
-        if numerical_match(pred_num, gold_num, rel_tol=rel_tol, abs_tol=abs_tol):
-            correct += 1
+        answered += ended != "refused"
+        correct += ended == "correct"
 
     return {
         "mode": results[0].mode if results else None,
@@ -82,4 +96,34 @@ def format_selective_table(rows: list[tuple[str, dict[str, Any]]]) -> str:
             f"{s.get('answered', 0)} | {s.get('correct', 0)} | {pct(s.get('coverage'))} | "
             f"{pct(s.get('accuracy'))} | {pct(s.get('selective_accuracy'))} |"
         )
+    return "\n".join(lines) + "\n"
+
+
+OUTCOME_MARKS = {"correct": "C", "wrong": "W", "refused": "R"}
+
+
+def format_outcome_matrix(
+    samples: list[EvalSample],
+    runs: list[tuple[str, list[RAGResult]]],
+) -> str:
+    """One Markdown row per numeric question, one column per run: C, W, R, or - (not run).
+
+    C: answered and correct. W: answered and wrong. R: refused. The rules are the ones
+    `selective_summary` counts with, so the columns add up to its table.
+    """
+    by_run = [(name, {res.sample_id: res for res in results}) for name, results in runs]
+    lines = [
+        "| Question | Gold | " + " | ".join(name for name, _ in by_run) + " |",
+        "|---|---|" + "|".join(":-:" for _ in by_run) + "|",
+    ]
+    for sample in samples:
+        cells = []
+        for _, results in by_run:
+            result = results.get(sample.sample_id)
+            ended = outcome(sample, result) if result is not None else None
+            cells.append(OUTCOME_MARKS.get(ended or "", "-"))
+        if all(cell == "-" for cell in cells):
+            continue
+        gold = " ".join(str(sample.gold_answer).split())[:28]
+        lines.append(f"| {sample.sample_id} | {gold} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
