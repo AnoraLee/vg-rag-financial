@@ -87,7 +87,8 @@ _HELP = {
         '{"action": "SEARCH", "query": "<search words>", "ticker": "<optional>", '
         '"period": "<optional>", "scope": "<optional>"}\n'
         "  find pages. The three filters are optional; write them as the slot writes them. "
-        "A search shows only a short part of each page: OPEN a page to read its figures. "
+        "A search shows the part of each page nearest to the search words: OPEN a page to "
+        "read all of it. "
         'After a search marked "no new page", the same search again shows the same pages: '
         "OPEN one of them or PROPOSE from them instead."
     ),
@@ -137,8 +138,12 @@ class AgentConfig(BaseModel):
     stop_at_phi: bool = False  # answer as soon as Phi = 1, and accept ANSWER only then
     strong_refusal: bool = False  # refuse at once when no document can hold a lookup slot
     call_budget: int | None = None  # cap on LLM calls after the slot call, judging included
-    snippet_chars: int = 500  # how much of each page a SEARCH shows
-    open_chars: int = 6000  # how much of a page an OPEN shows
+    # Page text one prompt may show. A SEARCH shares it equally among the pages it found,
+    # an OPEN gives it all to one page. The single pass shows 9000 characters in its one
+    # prompt; here 6000, because this prompt also carries the history and the action list
+    # and must fit the model's context window.
+    search_chars: int = 6000
+    open_chars: int = 6000
     history_lines: int = 12  # how many past steps the prompt lists
 
     @property
@@ -426,11 +431,12 @@ def build_step_prompt(question: str, episode: Episode, steps_left: int, config: 
     lines += ["", "On screen:"]
     if not episode.view:
         lines.append("(nothing yet: start with a SEARCH)")
+    share = config.search_chars // max(1, len(episode.view))
     for page in episode.view:
         shown = (
             page.text[: config.open_chars]
             if episode.view_is_full_page
-            else snippet(page.text, episode.last_query, config.snippet_chars)
+            else snippet(page.text, episode.last_query, share)
         )
         lines += [page_header(episode, page, config), shown, ""]
 

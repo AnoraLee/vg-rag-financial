@@ -459,6 +459,23 @@ def test_a_search_that_shows_no_new_page_says_so_in_the_history() -> None:
     assert '2. SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 (no new page)' in llm.prompts[3]
 
 
+def test_a_search_shows_its_pages_within_one_shared_budget_of_text() -> None:
+    long_page = D1.model_copy(update={"text": D1.text + "x" * 5000})
+    llm = ScriptedLLM([SLOTS_ONE, SEARCH, {"action": "REFUSE", "reason": "stop"}])
+    pipeline = ReActPipeline(
+        llm=llm,
+        environment_factory=lambda tau: InMemoryEnvironment([long_page, D2], tau=tau),
+        config=AgentConfig(max_steps=4, search_chars=2000),
+    )
+
+    pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4i", tau=TAU)
+
+    after_search = llm.prompts[2]
+    # Two pages share 2000 characters: the long page is cut at 1000, the short one is whole.
+    assert "x" * 900 in after_search and "x" * 1001 not in after_search
+    assert D2.text in after_search
+
+
 def test_search_filters_are_kept_only_in_a_form_the_index_knows() -> None:
     loose = {"action": "SEARCH", "query": "lợi nhuận", "ticker": "a.b.c", "period": "last year", "scope": "group"}
     unknown = {"action": "SEARCH", "query": "lợi nhuận", "ticker": "XYZ", "period": "FY2023", "scope": "hợp nhất"}
