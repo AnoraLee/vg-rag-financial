@@ -1,4 +1,5 @@
-"""Tests for the agent: time-locked environment, slots, ReAct, the vote, VG-RAG and Self-Eval.
+"""Tests for the agent: time-locked environment, slots, ReAct, the vote, VG-RAG, Self-Eval,
+and the two turn-level baselines (single pass and Retry-on-Reject).
 
 They use the proposal's made-up company ABC and a scripted LLM, so no model is called.
 d1: consolidated report 2023 (published 10/03/2024): 680 for 2023, 500 for 2022.
@@ -20,12 +21,15 @@ from vg_rag.agent import (
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
+    RetryOnRejectPipeline,
     SelfEvalSearchPipeline,
+    SinglePassPipeline,
     VerifierGuidedPipeline,
     decompose,
     evaluate_formula,
     page_from_chunk,
     parse_decomposition,
+    retry_config,
     vg_rag_config,
     vote,
 )
@@ -859,4 +863,226 @@ def test_self_eval_keeps_the_index_refusal() -> None:
 
     assert len(llm.prompts) == 1
     assert result.steps[-1].action_taken.startswith("refused (strong): s1: no document")
+
+
+# --- single pass and Retry-on-Reject -----------------------------------------------------
+
+FROM_PARENT = {"claims": [propose("s1", 420, "P2", QUOTE_D2), propose("s2", 310, "P2", QUOTE_D2)]}
+FROM_CONSOLIDATED = {"claims": [propose("s1", 680, "P1"), propose("s2", 500, "P1")]}
+NEW_SEARCH = {"query": "lợi nhuận sau thuế hợp nhất", "scope": "hợp nhất"}
+REJECTED = "The last pass was rejected by the final check: "
+ALL_REJECTED = "s1: failed scope; s2: failed scope; s3: cannot be computed from its operands"
+FIRST_SEARCH = f'PASS 1 | SEARCH "{QUESTION}" -> P1, P2'
+
+
+def single_pass(
+    replies: list[dict[str, Any]], final_check: bool = True
+) -> tuple[SinglePassPipeline, ScriptedLLM]:
+    llm = ScriptedLLM(replies)
+    return SinglePassPipeline(llm, in_memory, final_check=final_check), llm
+
+
+def retry(replies: list[dict[str, Any]], **settings: Any) -> tuple[RetryOnRejectPipeline, ScriptedLLM]:
+    llm = ScriptedLLM(replies)
+    return RetryOnRejectPipeline(llm, in_memory, config=retry_config(**settings)), llm
+
+
+def actions(result: Any) -> list[str]:
+    return [step.action_taken for step in result.steps][1:]  # without the slots line
+
+
+def test_single_pass_is_one_search_one_generation_and_the_final_check() -> None:
+    pipeline, llm = single_pass([SLOTS_GROWTH, FROM_CONSOLIDATED])
+
+    result = pipeline.run(QUESTION, "t1", tau=TAU)
+
+    assert result.mode == "single_pass_checked"
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(36.0)
+    assert result.final_unit == "%"
+    assert result.num_steps == 2  # the slot call and the generation
+    assert result.cited_chunk_ids == ["chunk-d1"]
+    assert actions(result) == [
+        FIRST_SEARCH,
+        "PASS 1 | PROPOSE s1 = 680 tỷ (P1) -> passed all checks; "
+        "PROPOSE s2 = 500 tỷ (P1) -> passed all checks | phi 1.00",
+        "answered",
+    ]
+    prompt = llm.prompts[1]
+    assert "Pages found:" in prompt
+    assert "[P1 | ABC | 2023 | hợp nhất | unit: tỷ đồng]" in prompt
+    assert "Lợi nhuận sau thuế 680 500" in prompt and "Lợi nhuận sau thuế 420 310" in prompt
+    assert "- s1 (lookup): lợi nhuận sau thuế | ABC | 2023 | consolidated" in prompt
+    assert REJECTED not in prompt
+
+
+def test_single_pass_refuses_when_the_final_check_rejects_and_does_not_try_again() -> None:
+    pipeline, llm = single_pass([SLOTS_GROWTH, FROM_PARENT])
+
+    result = pipeline.run(QUESTION, "t2", tau=TAU)
+
+    assert result.verified is False
+    assert result.final_answer == REFUSED_TEXT
+    assert len(llm.prompts) == result.num_steps == 2
+    assert actions(result) == [
+        FIRST_SEARCH,
+        "PASS 1 | PROPOSE s1 = 420 tỷ (P2) -> failed scope; "
+        "PROPOSE s2 = 310 tỷ (P2) -> failed scope | phi 0.83",
+        f"refused (weak): {ALL_REJECTED}",
+    ]
+
+
+def test_single_pass_without_the_final_check_takes_the_claims_as_written() -> None:
+    pipeline, _ = single_pass([SLOTS_GROWTH, FROM_PARENT], final_check=False)
+
+    result = pipeline.run(QUESTION, "t3", tau=TAU)
+
+    assert result.mode == "single_pass_unchecked"
+    assert result.verified is True  # it answers: the parent-company figures were never checked
+    assert result.final_numeric == pytest.approx((420 - 310) / 310 * 100)
+    assert actions(result) == [
+        FIRST_SEARCH,
+        "PASS 1 | PROPOSE s1 = 420 tỷ (P2) -> recorded; PROPOSE s2 = 310 tỷ (P2) -> recorded",
+        "answered",
+    ]
+
+    nothing, _ = single_pass([SLOTS_GROWTH, {"claims": []}], final_check=False)
+    empty = nothing.run(QUESTION, "t3", tau=TAU)
+    assert empty.verified is False
+    assert actions(empty)[-2:] == [
+        "PASS 1 | no claim was written",
+        "refused (weak): s1: no claim was proposed; s2: no claim was proposed",
+    ]
+
+
+def test_the_first_pass_of_retry_on_reject_is_the_single_pass() -> None:
+    once, _ = single_pass([SLOTS_GROWTH, FROM_CONSOLIDATED])
+    again, llm = retry([SLOTS_GROWTH, FROM_CONSOLIDATED])
+
+    first = once.run(QUESTION, "t4", tau=TAU)
+    second = again.run(QUESTION, "t4", tau=TAU)
+
+    assert second.mode == "retry_on_reject"
+    assert actions(second) == actions(first)
+    assert (second.final_numeric, second.num_steps) == (first.final_numeric, first.num_steps)
+    assert len(llm.prompts) == 2  # accepted at once: no retry, no extra call
+
+
+def test_retry_on_reject_runs_the_whole_pass_again_with_the_reasons() -> None:
+    pipeline, llm = retry([SLOTS_GROWTH, FROM_PARENT, NEW_SEARCH, FROM_CONSOLIDATED])
+
+    result = pipeline.run(QUESTION, "t5", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(36.0)
+    assert result.num_steps == 4  # slots, claims, new search, claims
+    assert actions(result) == [
+        FIRST_SEARCH,
+        "PASS 1 | PROPOSE s1 = 420 tỷ (P2) -> failed scope; "
+        "PROPOSE s2 = 310 tỷ (P2) -> failed scope | phi 0.83",
+        'PASS 2 | SEARCH "lợi nhuận sau thuế hợp nhất" -> P1',
+        "PASS 2 | PROPOSE s1 = 680 tỷ (P1) -> passed all checks; "
+        "PROPOSE s2 = 500 tỷ (P1) -> passed all checks | phi 1.00",
+        "answered",
+    ]
+    feedback = "The slot needs: consolidated. Next: SEARCH with the scope filter."
+    search_prompt, read_prompt = llm.prompts[2], llm.prompts[3]
+    # The reasons arrive only now, after the whole first pass.
+    assert REJECTED not in llm.prompts[1]
+    for prompt in (search_prompt, read_prompt):
+        assert REJECTED + ALL_REJECTED in prompt
+        assert feedback in prompt
+    assert f'Searches so far:\n1. SEARCH "{QUESTION}" -> P1, P2' in search_prompt
+    assert '"scope": "<optional>"' in search_prompt
+    # The second pass reads only what its own search returned.
+    assert "Lợi nhuận sau thuế 680 500" in read_prompt
+    assert "Lợi nhuận sau thuế 420 310" not in read_prompt
+
+
+def test_retry_on_reject_keeps_a_slot_that_already_passed() -> None:
+    mixed = {"claims": [propose("s1", 680, "P1"), propose("s2", 310, "P2", QUOTE_D2)]}
+    only_s2 = {"claims": [propose("s2", 500, "P1")]}
+    pipeline, llm = retry([SLOTS_GROWTH, mixed, NEW_SEARCH, only_s2])
+
+    result = pipeline.run(QUESTION, "t6", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(36.0)
+    assert REJECTED + "s2: failed scope; s3: cannot be computed from its operands" in llm.prompts[2]
+    assert "| consolidated | wanted unit: tỷ đồng -> verified: 680 tỷ" in llm.prompts[3]
+    assert "the best claim failed scope" in llm.prompts[3]
+
+
+def test_retry_on_reject_stays_inside_the_budget() -> None:
+    wrong = {"claims": [propose("s1", 1, "P1")]}  # 1 is not in the quote
+    pipeline, llm = retry([SLOTS_ONE, wrong])  # afterwards the scripted LLM writes no claim
+
+    result = pipeline.run(QUESTION, "t7", tau=TAU)
+
+    assert pipeline.config.max_passes == 9
+    assert len(llm.prompts) == result.num_steps == 18  # 1 + 1 + 8 retries x 2, never above 19
+    assert sum(action.startswith("PASS") for action in actions(result)) == 9 * 2
+    assert actions(result)[-2:] == [
+        "PASS 9 | no claim was written | phi 0.83",
+        "refused (weak): s1: failed num",
+    ]
+
+    fewer, _ = retry([SLOTS_ONE, wrong], call_budget=6)
+    assert fewer.config.max_passes == 3
+    assert fewer.run(QUESTION, "t7", tau=TAU).num_steps == 6  # 1 + 1 + 2 x 2
+
+
+def test_retry_searches_with_the_question_again_when_no_search_is_written() -> None:
+    pipeline, _ = retry([SLOTS_GROWTH, FROM_PARENT, {"note": "no idea"}, FROM_CONSOLIDATED])
+
+    result = pipeline.run(QUESTION, "t8", tau=TAU)
+
+    assert actions(result)[2] == f'PASS 2 | SEARCH "{QUESTION}" -> P1, P2'
+    assert result.verified is True
+
+
+def test_claims_that_cannot_be_read_are_reported_and_do_not_stop_the_pass() -> None:
+    messy = {
+        "claims": [
+            {"slot": "s9", "value": 1, "page": "P1"},
+            "not a claim",
+            {"slot": "s1", "value": "many", "page": "P1"},
+            {"slot": "s1", "value": 680, "unit": "tỷ", "quote": QUOTE_D1, "page": "P7"},
+            {"slot": "s1", "value": "680", "unit": "tỷ", "quote": QUOTE_D1, "page": "P1"},
+        ]
+    }
+    pipeline, _ = single_pass([SLOTS_ONE, messy])
+
+    result = pipeline.run(QUESTION, "t9", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
+    line = actions(result)[1]
+    assert "PROPOSE for 's9': not a lookup slot, ignored" in line
+    assert "value 'many' is not a number, ignored" in line
+    assert "unknown page ref 'P7', ignored" in line
+    assert line.endswith("PROPOSE s1 = 680 tỷ (P1) -> passed all checks | phi 1.00")
+
+    bare, _ = single_pass([SLOTS_ONE, propose("s1", 680, "P1")])  # one claim, no list around it
+    assert bare.run(QUESTION, "t9", tau=TAU).verified is True
+
+
+def test_turn_baselines_do_not_use_the_index_before_the_publication_date() -> None:
+    once, llm = single_pass([SLOTS_ONE, {"claims": []}])
+
+    result = once.run(QUESTION, "t10", tau=BEFORE_PUBLICATION)
+
+    assert "(the search returned no page)" in llm.prompts[1]
+    assert "Question date: 2024-03-01." in llm.prompts[1]
+    assert actions(result) == [
+        f'PASS 1 | SEARCH "{QUESTION}" -> no pages',
+        "PASS 1 | no claim was written | phi 0.00",
+        "refused (weak): s1: no claim was proposed",
+    ]
+
+    # Retry-on-Reject has no index to tell it the report does not exist: it spends its calls.
+    again, _ = retry([SLOTS_ONE])
+    spent = again.run(QUESTION, "t10", tau=BEFORE_PUBLICATION)
+    assert spent.num_steps == 18
+    assert actions(spent)[-1] == "refused (weak): s1: no claim was proposed"
 

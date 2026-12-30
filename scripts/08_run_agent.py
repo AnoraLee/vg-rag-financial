@@ -1,7 +1,12 @@
-"""Run the agent methods of the proposal: ReAct, Multi-rollout Voting, VG-RAG or Self-Eval Search.
+"""Run the slot-based methods of the proposal on one benchmark.
 
-All four use the same slots, the same six actions and the same final check (the six claim
+Step-by-step methods: ReAct, Multi-rollout Voting, VG-RAG, Self-Eval Search.
+Turn-level methods: Single-pass RAG (with or without the final check) and Retry-on-Reject.
+
+All of them use the same slots, the same claim format and the same final check (the six claim
 checks). Budget in LLM calls per question, with the defaults below:
+- single_pass: 1 slot call + 1 generation                 = 2
+- retry:     1 slot call + 1 pass + up to 8 retries of 2  = 18
 - react:     1 slot call + up to 18 steps of 1 candidate    = 19
 - voting:    1 slot call + 3 rollouts of up to 6 steps      = 19
 - vg_rag:    1 slot call + up to 6 steps of 3 candidates    = 19
@@ -10,6 +15,9 @@ checks). Budget in LLM calls per question, with the defaults below:
 VG-RAG runs the checks after every PROPOSE and uses the result as feedback, to choose among
 the candidates, and to stop. Each of these can be switched off for an ablation. Self-Eval
 Search is the same loop with the same switches; the LLM judges each claim instead of the rules.
+
+A pass of the turn-level methods is one retrieval and one generation. Retry-on-Reject gets the
+reasons for a rejection only after a complete pass, then searches and writes its claims again.
 
 The corpus has no publication dates yet, so these runs have no question date and the time
 lock is off. Give the environment a `published` table and pass `tau` to switch it on.
@@ -26,9 +34,12 @@ from vg_rag.agent import (
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
+    RetryOnRejectPipeline,
     SelfEvalSearchPipeline,
+    SinglePassPipeline,
     VerifierGuidedPipeline,
     page_from_chunk,
+    retry_config,
     vg_rag_config,
 )
 from vg_rag.config import load_config
@@ -89,11 +100,11 @@ def refusal_kinds(results: list[RAGResult]) -> Counter[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Run ReAct, Multi-rollout Voting, VG-RAG or Self-Eval Search."
-    )
+    parser = argparse.ArgumentParser(description="Run one slot-based method of the proposal.")
     parser.add_argument(
-        "--mode", choices=["react", "voting", "vg_rag", "self_eval"], required=True
+        "--mode",
+        choices=["single_pass", "retry", "react", "voting", "vg_rag", "self_eval"],
+        required=True,
     )
     parser.add_argument("--dataset", default="financebench")
     parser.add_argument("--eval-file", default=None)
@@ -110,6 +121,17 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         help="Action steps per rollout. Default: 18 for react, 6 for the other modes.",
+    )
+    parser.add_argument(
+        "--no-final-check",
+        action="store_true",
+        help="single_pass only: take the claims as written (Single-pass RAG without verifier).",
+    )
+    parser.add_argument(
+        "--call-budget",
+        type=int,
+        default=18,
+        help="retry only: LLM calls after the slot call (first pass 1, each retry 2).",
     )
     parser.add_argument("--rollouts", type=int, default=3, help="Rollouts (voting only).")
     parser.add_argument(
@@ -174,11 +196,20 @@ def main() -> None:
         )
         for chunk in chunks
     ]
-    max_steps = args.max_steps or DEFAULT_STEPS[args.mode]
-    run_name = args.run_name or f"{args.mode}_{args.dataset}_{cfg.llm.provider}"
+    max_steps = args.max_steps or DEFAULT_STEPS.get(args.mode, 0)
+    label = args.mode
+    if args.mode == "single_pass":
+        label = "single_pass_unchecked" if args.no_final_check else "single_pass_checked"
+        size = "1 pass"
+    elif args.mode == "retry":
+        label = "retry_on_reject"
+        size = f"up to {retry_config(args.call_budget).max_passes} passes"
+    else:
+        size = f"max_steps={max_steps}"
+    run_name = args.run_name or f"{label}_{args.dataset}_{cfg.llm.provider}"
     print(
-        f"[08] {args.mode}: {len(samples)} questions, {len(catalogue)} companies, "
-        f"{len(index_pages)} pages, k={cfg.retrieval.top_k}, max_steps={max_steps}, time lock off"
+        f"[08] {label}: {len(samples)} questions, {len(catalogue)} companies, "
+        f"{len(index_pages)} pages, k={cfg.retrieval.top_k}, {size}, time lock off"
     )
 
     embedder = BGEM3Embedder(
@@ -213,7 +244,19 @@ def main() -> None:
                 index_pages=index_pages,
             )
 
-        if args.mode in GUIDED:  # one setting for both, so that only the judge differs
+        if args.mode == "single_pass":
+            pipeline = SinglePassPipeline(
+                llm=llm,
+                environment_factory=environment_factory,
+                final_check=not args.no_final_check,
+            )
+        elif args.mode == "retry":
+            pipeline = RetryOnRejectPipeline(
+                llm=llm,
+                environment_factory=environment_factory,
+                config=retry_config(args.call_budget),
+            )
+        elif args.mode in GUIDED:  # one setting for both, so that only the judge differs
             pipeline = GUIDED[args.mode](
                 llm=llm,
                 environment_factory=environment_factory,
@@ -237,7 +280,7 @@ def main() -> None:
                     pipeline, rollouts=args.rollouts, temperature=args.vote_temperature
                 )
 
-        guarded = KeepGoing(pipeline, args.mode)
+        guarded = KeepGoing(pipeline, label)
         results, summary = run_evaluation(
             pipeline=guarded,
             samples=samples,
@@ -246,7 +289,7 @@ def main() -> None:
         )
 
     calls = [result.num_steps for result in results]
-    print(format_summary_markdown(summary, title=f"{args.mode} run: {run_name}"))
+    print(format_summary_markdown(summary, title=f"{label} run: {run_name}"))
     print(format_selective_table([(run_name, selective_summary(samples, results))]))
     if calls:
         print(f"LLM calls per question: mean {sum(calls) / len(calls):.1f}, max {max(calls)}")

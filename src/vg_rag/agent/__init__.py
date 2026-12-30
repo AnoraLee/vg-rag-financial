@@ -14,6 +14,7 @@ from .loop import AgentConfig, AgentPipeline, Decision, decide
 from .react import ReActPipeline
 from .self_eval import LLMJudge, SelfEvalSearchPipeline
 from .slots import Decomposition, decompose, evaluate_formula, parse_decomposition
+from .turns import RetryOnRejectPipeline, SinglePassPipeline, TurnConfig, retry_config
 from .voting import MultiRolloutVotingPipeline, vote
 
 __all__ = [
@@ -27,7 +28,10 @@ __all__ = [
     "MultiRolloutVotingPipeline",
     "ReActPipeline",
     "RetrieverEnvironment",
+    "RetryOnRejectPipeline",
     "SelfEvalSearchPipeline",
+    "SinglePassPipeline",
+    "TurnConfig",
     "VerifierGuidedPipeline",
     "decide",
     "decompose",
@@ -37,6 +41,7 @@ __all__ = [
     "is_visible",
     "page_from_chunk",
     "parse_decomposition",
+    "retry_config",
     "vg_rag_config",
     "vote",
 ]

@@ -247,6 +247,22 @@ def slot_values(decomposition: Decomposition, chosen: dict[str, Claim]) -> dict[
 # --- the final check -----------------------------------------------------------------------
 
 
+def answer_decision(
+    decomposition: Decomposition, accepted: dict[str, Claim], values: dict[str, float]
+) -> Decision:
+    """The answer, once the answer slot has a value: in the unit the question asks for."""
+    answer = decomposition.by_id()[decomposition.answer_slot]
+    claim = accepted.get(answer.slot_id)
+    if claim is not None and not answer.unit:
+        return Decision(answered=True, value=claim.value, unit=claim.unit, accepted=accepted)
+    return Decision(
+        answered=True,
+        value=in_unit(values[answer.slot_id], answer.unit),
+        unit=answer.unit,
+        accepted=accepted,
+    )
+
+
 def decide(decomposition: Decomposition, claims: dict[str, list[Claim]], env: Environment) -> Decision:
     """Answer only if every slot is covered by a claim that passes all six checks.
 
@@ -275,17 +291,7 @@ def decide(decomposition: Decomposition, claims: dict[str, list[Claim]], env: En
             reasons.append(f"{slot.slot_id}: cannot be computed from its operands")
     if reasons:
         return Decision(answered=False, kind="weak", accepted=accepted, reasons=reasons)
-
-    answer = decomposition.by_id()[decomposition.answer_slot]
-    claim = accepted.get(answer.slot_id)
-    if claim is not None and not answer.unit:
-        return Decision(answered=True, value=claim.value, unit=claim.unit, accepted=accepted)
-    return Decision(
-        answered=True,
-        value=in_unit(values[answer.slot_id], answer.unit),
-        unit=answer.unit,
-        accepted=accepted,
-    )
+    return answer_decision(decomposition, accepted, values)
 
 
 def unavailable_slots(decomposition: Decomposition, env: Environment) -> list[str]:
