@@ -14,6 +14,7 @@ from vg_rag.eval.selective import (
     outcome,
     selective_summary,
 )
+from vg_rag.eval.trace_view import end_text, last_phi, question_line, step_lines, step_marks
 from vg_rag.pipeline import VerifierGuidedRAGPipeline
 from vg_rag.pipeline.extra_baselines import (
     ClosedBookPipeline,
@@ -27,6 +28,7 @@ from vg_rag.schemas import (
     RAGResult,
     RetrievalFilter,
     RetrievedChunk,
+    StepTrace,
 )
 from vg_rag.verifier import RuleBasedVerifier
 
@@ -276,3 +278,41 @@ def test_outcome_matrix_shows_each_question_under_each_run() -> None:
         "| n2 | 100 | W | - |",
         "| n3 | 100 | R | - |",
     ]
+
+
+def test_trace_view_puts_one_question_on_one_line() -> None:
+    logged = [
+        "SLOTS s1=capex|MMM|FY2018|consolidated; answer=s1",
+        'SEARCH "3M capital expenditures 2018" -> P1, P2 | phi 0.00 -> 0.00 | candidate 1 of 3',
+        "PROPOSE s1 = 1577 million (P2) -> quote: not found on the page | phi 0.00 -> 0.83",
+        "this is not an action",
+        "PROPOSE s1 = 1577 million (P2) -> recorded | phi 0.83 -> 1.00 | candidate 2 of 3",
+        "ANSWER",
+        "answered",
+    ]
+    steps = [StepTrace(step=i, query="", action_taken=line) for i, line in enumerate(logged)]
+    answered = _result("n1", "vg_rag", 100.0, verified=True).model_copy(
+        update={"steps": steps, "num_steps": 13}
+    )
+
+    assert step_marks(answered) == "S P- ? P+ A"
+    assert last_phi(answered) == 1.0
+    assert end_text(answered) == "answered"
+    assert question_line(_samples()[0], answered) == (
+        "n1 C | gold 100 | ans 100.0 | calls 13 | phi 1.00 | S P- ? P+ A"
+    )
+    assert step_lines(answered, limit=12)[1] == "1. SEARCH \"3M ca"
+
+    refused_steps = [
+        StepTrace(step=1, query="", action_taken="PASS 1 | no claim was written | phi 0.00"),
+        StepTrace(step=2, query="final check", action_taken="refused (budget): s1: no claim passed"),
+    ]
+    refused = _result("n3", "retry", 100.0, verified=False).model_copy(
+        update={"steps": refused_steps, "num_steps": 18}
+    )
+
+    assert step_marks(refused) == "T"
+    assert last_phi(refused) == 0.0
+    assert question_line(_samples()[2], refused).endswith(
+        "| calls 18 | phi 0.00 | T | refused (budget): s1: no claim passed"
+    )
