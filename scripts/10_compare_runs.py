@@ -3,6 +3,7 @@
 For every question with a numeric gold answer it prints how each run ended:
 C (answered and correct), W (answered and wrong), R (refused), - (not in that run).
 Below it comes the Cov, Acc and SelAcc table of the same runs.
+With --compact it prints only one line of those marks per run.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from pathlib import Path
 from vg_rag.config import load_config
 from vg_rag.eval import load_results_jsonl
 from vg_rag.eval.selective import (
+    format_outcome_line,
     format_outcome_matrix,
     format_selective_table,
     selective_summary,
@@ -31,6 +33,11 @@ def parse_args() -> argparse.Namespace:
         help="Paths to JSONL trace files under outputs/runs/.",
     )
     parser.add_argument("--strip-prefix", default="", help="Text to drop from the run names.")
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Print one line of marks per run (numeric questions in file order) and stop.",
+    )
     parser.add_argument("--output", default=None, help="Optional Markdown output path.")
     parser.add_argument("--base-config", default="configs/base.yaml")
     return parser.parse_args()
@@ -50,6 +57,11 @@ def main() -> None:
     for run_path in args.runs:
         path = Path(run_path)
         runs.append((path.stem.removeprefix(args.strip_prefix), load_results_jsonl(path)))
+
+    if args.compact:
+        for name, results in runs:
+            print(f"{name}: {format_outcome_line(samples, results)}")
+        return
 
     matrix = format_outcome_matrix(samples, runs)
     table = format_selective_table([(n, selective_summary(samples, r)) for n, r in runs])

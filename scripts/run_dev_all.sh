@@ -6,7 +6,8 @@
 #
 # The dev split is used so that the test split stays untouched while the code still changes.
 # Each run writes outputs/runs/dev_<name>.jsonl and outputs/reports/dev_<name>.json, and its
-# full console output goes to outputs/logs/dev_<name>.log. A run that fails does not stop the
+# full console output goes to outputs/logs/dev_<name>.log. After each run one line shows how
+# every numeric question ended; at the end comes the table of all dev runs. A run that fails does not stop the
 # rest. A run that was cut off continues where it stopped when started again; to run it from
 # scratch (after a code change), delete its outputs/runs/dev_<name>.jsonl first.
 set -u
@@ -53,5 +54,17 @@ for name in "${NAMES[@]}"; do
     --llm-config "$LLM_CONFIG" --run-name "dev_${name}" > "$log" 2>&1
   echo "[$(date +%H:%M:%S)] done  ${name} (exit $?)"
   grep -E "Total samples|Numerical Accuracy|Avg Steps|Avg Latency" "$log" | sed 's/^/    /'
+  # One mark per numeric question, in file order: C correct, W wrong, R refused. Printed now
+  # so the outcome of every question is on screen even if the machine is lost later.
+  if [ -f "outputs/runs/dev_${name}.jsonl" ]; then
+    uv run python scripts/10_compare_runs.py --compact --dataset "$DATASET" \
+      --eval-file "$EVAL_FILE" --strip-prefix dev_ --runs "outputs/runs/dev_${name}.jsonl" \
+      2>/dev/null | sed 's/^/    /'
+  fi
 done
 echo "[$(date +%H:%M:%S)] all done"
+# The same marks as a table with the question ids, then Cov, Acc and SelAcc of every dev run.
+if ls outputs/runs/dev_*.jsonl > /dev/null 2>&1; then
+  uv run python scripts/10_compare_runs.py --dataset "$DATASET" --eval-file "$EVAL_FILE" \
+    --strip-prefix dev_ --runs outputs/runs/dev_*.jsonl 2>/dev/null
+fi

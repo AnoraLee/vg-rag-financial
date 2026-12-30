@@ -8,6 +8,7 @@ import pytest
 
 from vg_rag.config import VerifierRulesConfig
 from vg_rag.eval.selective import (
+    format_outcome_line,
     format_outcome_matrix,
     is_answered,
     outcome,
@@ -261,6 +262,11 @@ def test_outcome_matrix_shows_each_question_under_each_run() -> None:
     assert outcome(_samples()[0], checked[0]) == "correct"
     assert outcome(_samples()[2], checked[2]) == "refused"
     assert outcome(_samples()[-1], checked[3]) is None
+
+    # One line per run: the four numeric questions in file order (n4 is in neither run),
+    # the prose question skipped.
+    assert format_outcome_line(_samples(), checked) == "C W R -"
+    assert format_outcome_line(_samples(), unchecked) == "C - - -"
 
     lines = format_outcome_matrix(_samples(), [("a", checked), ("b", unchecked)]).splitlines()
 

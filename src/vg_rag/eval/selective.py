@@ -22,6 +22,13 @@ def is_answered(result: RAGResult) -> bool:
     return result.mode in NO_FINAL_CHECK_MODES or result.verified
 
 
+def _gold_number(sample: EvalSample) -> float | None:
+    """The numeric gold answer of a question, or None when its gold answer is prose."""
+    if sample.gold_numeric is not None:
+        return sample.gold_numeric
+    return _try_parse_numeric(sample.gold_answer)
+
+
 def outcome(
     sample: EvalSample,
     result: RAGResult,
@@ -32,9 +39,7 @@ def outcome(
 
     None when the question has no numeric gold answer, so it is not counted.
     """
-    gold_num = sample.gold_numeric
-    if gold_num is None:
-        gold_num = _try_parse_numeric(sample.gold_answer)
+    gold_num = _gold_number(sample)
     if gold_num is None:
         return None
     if not is_answered(result):
@@ -127,3 +132,21 @@ def format_outcome_matrix(
         gold = " ".join(str(sample.gold_answer).split())[:28]
         lines.append(f"| {sample.sample_id} | {gold} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
+
+
+def format_outcome_line(samples: list[EvalSample], results: list[RAGResult]) -> str:
+    """The marks of one run on one line, in the order of the numeric questions of `samples`.
+
+    Same marks as `format_outcome_matrix`: C, W, R, or - when the run has no result for the
+    question. Questions with a prose gold answer are skipped. It is short enough to print
+    right after a run ends, so each question's outcome is on screen before the next run.
+    """
+    by_id = {res.sample_id: res for res in results}
+    marks = []
+    for sample in samples:
+        if _gold_number(sample) is None:
+            continue
+        result = by_id.get(sample.sample_id)
+        ended = outcome(sample, result) if result is not None else None
+        marks.append(OUTCOME_MARKS.get(ended or "", "-"))
+    return " ".join(marks)
