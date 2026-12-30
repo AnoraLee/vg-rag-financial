@@ -93,12 +93,12 @@ class VerifierGuidedRAGPipeline:
 
         initial_failed = not verification.passed
         step_idx = 1
+        attempted_re_retrieves: set[tuple[str, str]] = set()
 
         while not verification.passed and step_idx < self.max_steps:
-            step_idx += 1
-
             # Fast deterministic repair when ONLY symbolic arithmetic (R4) failed.
             if self.verifier.config.auto_correct_r4_only and self._is_r4_only_failure(verification):
+                step_idx += 1
                 assert verification.computed_value is not None
                 unit_suffix = f" {draft.unit}" if draft.unit else ""
                 draft = draft.model_copy(
@@ -120,25 +120,55 @@ class VerifierGuidedRAGPipeline:
                 )
                 continue
 
-            # Execute targeted re-retrieval for any violation requiring missing evidence.
-            newly_retrieved_ids: list[str] = []
-            used_queries: list[str] = []
-            for violation in verification.violations:
+            # Identify un-attempted targeted re-retrieval actions.
+            error_violations = [v for v in verification.violations if v.severity == "error"]
+            pending_re_retrieves: list[tuple[str, RetrievalFilter | None, tuple[str, str]]] = []
+            for violation in error_violations:
                 if violation.action == "re_retrieve":
                     sub_query = violation.suggested_query or question
                     sub_filter = violation.suggested_filter
-                    used_queries.append(sub_query)
-                    new_hits = self.retriever.retrieve(
-                        query=sub_query,
-                        top_k=self.top_k,
-                        retrieval_filter=sub_filter,
+                    filter_key = sub_filter.model_dump_json() if sub_filter is not None else ""
+                    key = (sub_query, filter_key)
+                    if key not in attempted_re_retrieves:
+                        attempted_re_retrieves.add(key)
+                        pending_re_retrieves.append((sub_query, sub_filter, key))
+
+            # Avoid futile loops when all errors require re-retrieval that was already tried.
+            all_re_retrieve = bool(error_violations) and all(
+                v.action == "re_retrieve" for v in error_violations
+            )
+            if all_re_retrieve and not pending_re_retrieves:
+                break
+
+            step_idx += 1
+            newly_retrieved_ids: list[str] = []
+            used_queries: list[str] = []
+            for sub_query, sub_filter, _ in pending_re_retrieves:
+                used_queries.append(sub_query)
+                new_hits = self.retriever.retrieve(
+                    query=sub_query,
+                    top_k=self.top_k,
+                    retrieval_filter=sub_filter,
+                )
+                before_count = len(evidence_pool)
+                evidence_pool = merge_chunks(evidence_pool, new_hits)
+                if len(evidence_pool) > before_count:
+                    newly_retrieved_ids.extend(
+                        c.chunk.chunk_id for c in evidence_pool[before_count:]
                     )
-                    before_count = len(evidence_pool)
-                    evidence_pool = merge_chunks(evidence_pool, new_hits)
-                    if len(evidence_pool) > before_count:
-                        newly_retrieved_ids.extend(
-                            c.chunk.chunk_id for c in evidence_pool[before_count:]
-                        )
+
+            if all_re_retrieve and not newly_retrieved_ids:
+                steps.append(
+                    StepTrace(
+                        step=step_idx,
+                        query=" | ".join(used_queries),
+                        retrieved_chunk_ids=[],
+                        draft=draft,
+                        verification=verification,
+                        action_taken="re_retrieve_exhausted",
+                    )
+                )
+                break
 
             refine_prompt = build_refine_prompt(
                 question=question,

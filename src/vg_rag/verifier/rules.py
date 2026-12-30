@@ -70,7 +70,9 @@ _YEAR_RE = re.compile(r"\b(?:FY\s*)?(20[0-3]\d|199\d)\b", re.IGNORECASE)
 _PERIOD_EN_RE = re.compile(r"\b(Q[1-4])\s*[-/]?\s*(20[0-3]\d)\b", re.IGNORECASE)
 _PERIOD_VI_RE = re.compile(r"\b(?:quý|quy)\s*([1-4])\s*(?:năm\s*|[-/])?\s*(20[0-3]\d)\b", re.IGNORECASE)
 _NOTE_RE = re.compile(r"\b(?:note|thuyết\s+minh)\s*(?:no\.?\s*)?(\d{1,3}[a-z]?)\b", re.IGNORECASE)
-_NUMBER_TOKEN_RE = re.compile(r"\(?\s*[-+]?\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*\)?|\(?\s*[-+]?\d+(?:\.\d+)?\s*\)?")
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\(?\s*[-+]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*\)?(?![A-Za-z0-9_])"
+)
 
 _CALC_KEYWORDS = re.compile(
     r"growth|change|margin|ratio|increase|decrease|difference|percent|%|average|sum|total|yoy|"
@@ -123,7 +125,11 @@ def extract_query_requirements(
         scope = "separate"
 
     expected_unit: str | None = None
-    if re.search(r"\bin\s+billions?\b|\btỷ\s*(?:đồng|vnd|usd)?\b", question, re.IGNORECASE):
+    if re.search(
+        r"\bin\s+billions?\b|\btỷ\s+(?:đồng|vnd|vnđ|usd)\b|\d+\s*tỷ\b",
+        question,
+        re.IGNORECASE,
+    ):
         expected_unit = "billions"
     elif re.search(r"\bin\s+millions?\b|\btriệu\s*(?:đồng|vnd|usd)?\b", question, re.IGNORECASE):
         expected_unit = "millions"
@@ -508,9 +514,27 @@ def check_r5_section_note_completeness(
     draft: DraftAnswer,
     chunks: list[RetrievedChunk],
 ) -> list[RuleViolation]:
-    """R5: Verify citations exist, requested sections/notes are present, and footnotes are followed."""
+    """R5: Verify non-empty answer, valid citations, requested sections/notes, and cited footnotes."""
     violations: list[RuleViolation] = []
     cmap = _chunk_map(chunks)
+
+    if not draft.answer_text.strip():
+        violations.append(
+            RuleViolation(
+                rule_id="R5",
+                message="Draft answer is empty.",
+                action="re_reason",
+            )
+        )
+
+    if chunks and not draft.cited_chunk_ids:
+        violations.append(
+            RuleViolation(
+                rule_id="R5",
+                message="Draft answer does not cite any evidence chunk_id.",
+                action="re_reason",
+            )
+        )
 
     # Check that cited chunk IDs exist in retrieved pool
     invalid_citations = [cid for cid in draft.cited_chunk_ids if cid not in cmap]
@@ -545,10 +569,12 @@ def check_r5_section_note_completeness(
                 )
             )
 
-    # Collect note references explicitly requested OR cross-referenced inside retrieved chunks
+    # Always enforce notes explicitly requested by the question; only scan CITED chunks
+    # for cross-referenced footnotes to avoid false positives from un-cited bystanders.
     available_notes = {c.chunk.metadata.note_ref.lower() for c in chunks if c.chunk.metadata.note_ref}
-    required_notes = set(n.lower() for n in requirements.requested_note_refs)
-    for c in chunks:
+    required_notes = {n.lower() for n in requirements.requested_note_refs}
+    cited_chunks = [cmap[cid] for cid in draft.cited_chunk_ids if cid in cmap]
+    for c in cited_chunks:
         if re.search(r"see\s+note|refer\s+to\s+note|xem\s+thuyết\s+minh", c.chunk.text, re.IGNORECASE):
             for match in _NOTE_RE.finditer(c.chunk.text):
                 required_notes.add(f"note_{match.group(1).lower()}")

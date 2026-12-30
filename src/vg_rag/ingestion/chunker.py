@@ -10,10 +10,30 @@ _YEAR_RE = re.compile(r"\b(?:FY\s*)?(20[0-3]\d|199\d)\b", re.IGNORECASE)
 _PERIOD_EN_RE = re.compile(r"\b(Q[1-4])\s*[-/]?\s*(20[0-3]\d)\b", re.IGNORECASE)
 _PERIOD_VI_RE = re.compile(r"\b(?:quý|quy)\s*([1-4])\s*(?:năm\s*|[-/])?\s*(20[0-3]\d)\b", re.IGNORECASE)
 _FY_RE = re.compile(r"\bFY\s*[-/]?\s*(20[0-3]\d|\d{2})\b", re.IGNORECASE)
+_PAGE_MARKER_RE = re.compile(r"={3,}\s*PAGE\s+(\d+)\s*={3,}", re.IGNORECASE)
 _NOTE_RE = re.compile(r"\b(?:note|thuyết\s+minh)\s*(?:no\.?\s*)?(\d{1,3}[a-z]?)\b", re.IGNORECASE)
+_NOTE_HEADING_RE = re.compile(
+    r"^\s*(?:note|thuyết\s+minh)\s*(?:no\.?\s*)?(\d{1,3}[a-z]?)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NOTE_CROSSREF_PREFIX_RE = re.compile(
+    r"(?:\(|see\s+|refer\s+to\s+|discussed\s+in\s+|per\s+|xem\s+|theo\s+)$",
+    re.IGNORECASE,
+)
+_BOILERPLATE_FOOTER_RE = re.compile(
+    r"the\s+accompanying\s+notes?\s+to\s+(?:the\s+)?(?:consolidated\s+)?financial\s+statements"
+    r"\s+are\s+an\s+integral\s+part\s+of\s+(?:this|these)\s+statements?\.?",
+    re.IGNORECASE,
+)
 
 _UNIT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:in\s+)?billions?\b|\btỷ\s*(?:đồng|vnd|usd)?\b", re.IGNORECASE), "billions"),
+    (
+        re.compile(
+            r"\b(?:in\s+)?billions?\b|\btỷ\s+(?:đồng|vnd|vnđ|usd)\b|\d+\s*tỷ\b",
+            re.IGNORECASE,
+        ),
+        "billions",
+    ),
     (re.compile(r"\b(?:in\s+)?millions?\b|\btriệu\s*(?:đồng|vnd|usd)?\b", re.IGNORECASE), "millions"),
     (re.compile(r"\b(?:in\s+)?thousands?\b|\bnghìn\s*(?:đồng|vnd|usd)?\b|\bngàn\s*(?:đồng|vnd|usd)?\b", re.IGNORECASE), "thousands"),
     (re.compile(r"%|percent(?:age)?|phần\s*trăm", re.IGNORECASE), "percent"),
@@ -26,20 +46,38 @@ _CURRENCY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _SECTION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"balance\s+sheet|bảng\s+cân\s+đối\s+kế\s+toán", re.IGNORECASE), "balance_sheet"),
     (
         re.compile(
-            r"income\s+statement|statement\s+of\s+operations|báo\s+cáo\s+kết\s+quả\s+(?:hoạt\s+động\s+)?kinh\s+doanh",
+            r"mẫu\s+số\s+b\s*0?9\b|^\s*thuy[ếê]t\s+minh\s+báo\s+cáo\s+tài\s+chính",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+        "notes",
+    ),
+    (re.compile(r"mẫu\s+số\s+b\s*0?1\b", re.IGNORECASE), "balance_sheet"),
+    (re.compile(r"mẫu\s+số\s+b\s*0?2\b", re.IGNORECASE), "income_statement"),
+    (re.compile(r"mẫu\s+số\s+b\s*0?3\b", re.IGNORECASE), "cash_flow"),
+    (re.compile(r"balance\s+shee\s*t|bảng\s+cân\s+đối\s+kế\s+toán", re.IGNORECASE), "balance_sheet"),
+    (
+        re.compile(
+            r"cash\s+flow\s*s?\s+from\s+operating\s+activities|cash\s+flow\s*s?|lưu\s+chuyển\s+tiền\s+tệ",
+            re.IGNORECASE,
+        ),
+        "cash_flow",
+    ),
+    (
+        re.compile(
+            r"income\s+statement|statement\s+of\s+(?:income|operations|earnings)|"
+            r"báo\s+cáo\s+kết\s+quả\s+(?:hoạt\s+động\s+)?kinh\s+doanh",
             re.IGNORECASE,
         ),
         "income_statement",
     ),
     (
-        re.compile(r"cash\s+flow|lưu\s+chuyển\s+tiền\s+tệ", re.IGNORECASE),
-        "cash_flow",
-    ),
-    (
-        re.compile(r"\bnotes?\s+to\s+(?:the\s+)?(?:consolidated\s+)?financial\s+statements|thuyết\s+minh\s+báo\s+cáo\s+tài\s+chính", re.IGNORECASE),
+        re.compile(
+            r"\bnotes?\s+to\s+(?:the\s+)?(?:consolidated\s+)?financial\s+statements|"
+            r"thuyết\s+minh\s+báo\s+cáo\s+tài\s+chính",
+            re.IGNORECASE,
+        ),
         "notes",
     ),
     (re.compile(r"md&a|management'?s?\s+discussion", re.IGNORECASE), "mdna"),
@@ -87,18 +125,32 @@ def extract_metadata_from_text(
         elif _SCOPE_SEPARATE_RE.search(text):
             meta.scope = "separate"
 
+    cleaned_for_section = _BOILERPLATE_FOOTER_RE.sub("", text)
     if meta.section is None:
         for pattern, section in _SECTION_PATTERNS:
-            if pattern.search(text):
+            if pattern.search(cleaned_for_section):
                 meta.section = section
                 break
+        if meta.section is None:
+            if re.search(r"total\s+assets", cleaned_for_section, re.IGNORECASE) and re.search(
+                r"total\s+liabilities", cleaned_for_section, re.IGNORECASE
+            ):
+                meta.section = "balance_sheet"
 
     if meta.note_ref is None:
-        m_note = _NOTE_RE.search(text)
-        if m_note:
-            meta.note_ref = f"note_{m_note.group(1).lower()}"
+        m_heading = _NOTE_HEADING_RE.search(cleaned_for_section)
+        if m_heading:
+            meta.note_ref = f"note_{m_heading.group(1).lower()}"
             if meta.section is None:
                 meta.section = "notes"
+        elif meta.section in (None, "notes"):
+            for m_note in _NOTE_RE.finditer(cleaned_for_section):
+                prefix = cleaned_for_section[max(0, m_note.start() - 20) : m_note.start()]
+                if not _NOTE_CROSSREF_PREFIX_RE.search(prefix):
+                    meta.note_ref = f"note_{m_note.group(1).lower()}"
+                    if meta.section is None:
+                        meta.section = "notes"
+                    break
 
     if meta.unit is None:
         for pattern, unit in _UNIT_PATTERNS:
@@ -111,6 +163,11 @@ def extract_metadata_from_text(
             if pattern.search(text):
                 meta.currency = currency
                 break
+
+    if meta.page is None:
+        m_page = _PAGE_MARKER_RE.search(text)
+        if m_page:
+            meta.page = int(m_page.group(1))
 
     if not meta.is_table and _looks_like_table(text):
         meta.is_table = True
@@ -179,7 +236,7 @@ def chunk_financial_text(
     text: str,
     doc_id: str,
     base_metadata: ChunkMetadata | None = None,
-    max_chars: int = 2400,
+    max_chars: int = 3600,
     overlap_chars: int = 200,
 ) -> list[DocumentChunk]:
     """Split financial text into table-preserving DocumentChunks with extracted metadata."""

@@ -11,7 +11,16 @@ from vg_rag.schemas import ChunkMetadata, DocumentChunk, EvalSample
 
 from .chunker import chunk_financial_text
 
-_NUM_EXTRACT_RE = re.compile(r"[-+]?\(?\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?")
+_NUM_EXTRACT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\(?\s*[-+]?\s*[$€₫]?\s*"
+    r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"\s*%?\s*\)?(?![A-Za-z0-9_])"
+)
+_NOISE_UNITS_RE = re.compile(
+    r"\b(?:usd|vnd|vnđ|eur|dollars?|millions?|billions?|thousands?|percent(?:age)?|"
+    r"tỷ|triệu|nghìn|ngàn|đồng|approx\.?|approximately|about|around)\b|[$€₫%~]",
+    re.IGNORECASE,
+)
 
 
 def _try_parse_numeric(value: Any) -> float | None:
@@ -22,15 +31,24 @@ def _try_parse_numeric(value: Any) -> float | None:
     text = str(value).strip()
     if not text:
         return None
-    match = _NUM_EXTRACT_RE.search(text)
-    if not match:
+    # Strip currency symbols, scale words, and approx prefixes to verify the answer is numeric.
+    stripped = _NOISE_UNITS_RE.sub(" ", text).strip()
+    stripped = re.sub(r"\s+", " ", stripped).strip(" .,:;")
+    if not stripped:
         return None
-    raw = match.group(0).replace(",", "")
-    negative = raw.startswith("(")
+    # Require the entire remaining text to be a single numeric token (reject prose answers).
+    full_match = re.fullmatch(
+        r"\(?\s*[-+]?\s*(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*\)?",
+        stripped,
+    )
+    if not full_match:
+        return None
+    raw = full_match.group(0).replace(",", "").replace(" ", "")
+    negative = raw.startswith("(") and raw.endswith(")")
     raw = raw.strip("()")
     try:
         num = float(raw)
-        return -num if negative else num
+        return -abs(num) if negative else num
     except ValueError:
         return None
 
@@ -72,7 +90,7 @@ def _extract_year_int(val: Any) -> int | None:
 def load_financebench(
     limit: int | None = None,
     split: str = "train",
-    max_chars: int = 2400,
+    max_chars: int = 3600,
 ) -> tuple[list[DocumentChunk], list[EvalSample]]:
     """Load `PatronusAI/financebench` and normalize into chunks and eval samples."""
     from datasets import load_dataset
@@ -130,7 +148,7 @@ def load_financebench(
 def load_vietfintab(
     limit: int | None = None,
     split: str = "train",
-    max_chars: int = 2400,
+    max_chars: int = 3600,
 ) -> tuple[list[DocumentChunk], list[EvalSample]]:
     """Load `VietFinTabGroup/VietFinTab` and normalize into chunks and eval samples."""
     from datasets import load_dataset
@@ -189,7 +207,7 @@ def load_vietfintab(
 def load_ocr_annual_financials(
     limit: int | None = None,
     split: str = "train",
-    max_chars: int = 2400,
+    max_chars: int = 3600,
 ) -> tuple[list[DocumentChunk], list[EvalSample]]:
     """Load `vduydong/ocr_annual_financials` and normalize OCR pages into chunks."""
     from datasets import load_dataset

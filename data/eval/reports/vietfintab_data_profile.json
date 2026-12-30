@@ -1,0 +1,26 @@
+{
+  "dataset": "vietfintab",
+  "raw_records": 200,
+  "staged_docs": 115,
+  "quarantined_records": 0,
+  "duplicates_removed": 85,
+  "total_chunks": 115,
+  "table_chunks": 115,
+  "table_chunk_ratio": 1.0,
+  "chunk_chars_min": 123,
+  "chunk_chars_median": 413.0,
+  "chunk_chars_p95": 2224.0,
+  "chunk_chars_max": 3256,
+  "metadata_fill_rates": {
+    "company": 1.0,
+    "year": 1.0,
+    "period": 1.0,
+    "scope": 0.017391304347826087,
+    "section": 0.0,
+    "unit": 0.6,
+    "currency": 1.0,
+    "note_ref": 0.0
+  },
+  "eval_samples_total": 0,
+  "eval_numeric_samples": 0
+}

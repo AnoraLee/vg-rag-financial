@@ -29,6 +29,7 @@ class EnvSettings(BaseSettings):
 
 class PathsConfig(BaseModel):
     raw_data: Path = Path("data/raw")
+    staged_data: Path = Path("data/staged")
     processed_data: Path = Path("data/processed")
     eval_data: Path = Path("data/eval")
     qdrant_storage: Path = Path("storage/qdrant")
@@ -67,6 +68,8 @@ class LLMConfig(BaseModel):
     temperature: float = 0.0
     max_tokens: int = 1024
     timeout_seconds: float = 120.0
+    num_ctx: int | None = None
+    repeat_penalty: float | None = None
 
 
 class VerifierRulesConfig(BaseModel):

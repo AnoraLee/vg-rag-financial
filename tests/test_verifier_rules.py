@@ -68,6 +68,11 @@ def test_extract_query_requirements_bilingual() -> None:
     assert req_vi.expected_currency == "VND"
     assert "note_14" in req_vi.requested_note_refs
 
+    req_vi_pct = extract_query_requirements(
+        "Tỷ lệ tăng trưởng doanh thu năm 2023 là bao nhiêu?"
+    )
+    assert req_vi_pct.expected_unit == "percent"
+
 
 def test_verifier_passes_valid_grounded_answer() -> None:
     chunks = [
@@ -167,3 +172,74 @@ def test_r5_detects_missing_footnote_reference() -> None:
     assert r5[0].action == "re_retrieve"
     assert r5[0].suggested_filter is not None
     assert r5[0].suggested_filter.note_ref == "note_14"
+
+
+def test_r3_grounds_uncommad_four_digit_number() -> None:
+    chunks = [_make_chunk("c1", "3M FY2018 capital expenditure was $1577.00 million.")]
+    draft = DraftAnswer(
+        answer_text="$1577.00 million",
+        numeric_answer=1577.0,
+        unit="millions",
+        currency="USD",
+        facts=[ExtractedFact(label="CapEx", value=1577.0, unit="millions", currency="USD", chunk_id="c1")],
+        cited_chunk_ids=["c1"],
+    )
+    req = extract_query_requirements("What is FY2018 capital expenditure in millions USD?")
+    result = RuleBasedVerifier().verify(req, draft, chunks)
+    assert result.passed is True
+    assert result.violations == []
+
+
+def test_chunker_metadata_section_and_note_ref_regressions() -> None:
+    from vg_rag.ingestion.chunker import extract_metadata_from_text
+
+    balance_sheet_text = (
+        "3M Company and Subsidiaries\n"
+        "Consolidated Balance Shee t\n"
+        "At December 31, 2018\n"
+        "(Dollars in millions)\n"
+        "Total assets $36,500\n"
+        "Total liabilities $26,652\n"
+        "Commitments and contingencies (Note 16)\n"
+        "The accompanying Notes to Consolidated Financial Statements are an integral part of this statement."
+    )
+    bs_meta = extract_metadata_from_text(balance_sheet_text)
+    assert bs_meta.section == "balance_sheet"
+    assert bs_meta.note_ref is None
+
+    note_text = "Note 14: Debt maturity schedule for 2024 is 120 million USD."
+    note_meta = extract_metadata_from_text(note_text)
+    assert note_meta.section == "notes"
+    assert note_meta.note_ref == "note_14"
+
+
+def test_r5_rejects_empty_answer_and_missing_citations() -> None:
+    chunks = [_make_chunk("c1", "FY2018 capital expenditure was $1,577 million.")]
+    draft = DraftAnswer(answer_text="", numeric_answer=None, cited_chunk_ids=[])
+    req = extract_query_requirements("What is FY2018 capital expenditure?")
+    result = RuleBasedVerifier().verify(req, draft, chunks)
+    assert result.passed is False
+    r5_msgs = [v.message for v in result.violations if v.rule_id == "R5"]
+    assert any("empty" in msg.lower() for msg in r5_msgs)
+    assert any("cite" in msg.lower() for msg in r5_msgs)
+
+
+def test_r5_ignores_bystander_chunk_footnote_references() -> None:
+    chunks = [
+        _make_chunk("c1", "FY2022 Revenue was 34,229 million USD."),
+        _make_chunk("c_bystander", "Impairment charges related to PFAS (see Note 15)."),
+    ]
+    draft = DraftAnswer(
+        answer_text="34,229 million USD",
+        numeric_answer=34229.0,
+        unit="millions",
+        currency="USD",
+        facts=[ExtractedFact(label="Revenue", value=34229.0, unit="millions", currency="USD", chunk_id="c1")],
+        cited_chunk_ids=["c1"],
+    )
+    req = extract_query_requirements("What was FY2022 revenue in millions USD?")
+    result = RuleBasedVerifier().verify(req, draft, chunks)
+    assert result.passed is True
+    assert result.violations == []
+
+

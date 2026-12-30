@@ -1,0 +1,26 @@
+{
+  "dataset": "financebench",
+  "raw_records": 150,
+  "staged_docs": 144,
+  "quarantined_records": 0,
+  "duplicates_removed": 6,
+  "total_chunks": 160,
+  "table_chunks": 0,
+  "table_chunk_ratio": 0.0,
+  "chunk_chars_min": 67,
+  "chunk_chars_median": 1320.5,
+  "chunk_chars_p95": 3462.0,
+  "chunk_chars_max": 3594,
+  "metadata_fill_rates": {
+    "company": 1.0,
+    "year": 1.0,
+    "period": 0.9625,
+    "scope": 0.58125,
+    "section": 0.50625,
+    "unit": 0.78125,
+    "currency": 0.88125,
+    "note_ref": 0.01875
+  },
+  "eval_samples_total": 150,
+  "eval_numeric_samples": 52
+}

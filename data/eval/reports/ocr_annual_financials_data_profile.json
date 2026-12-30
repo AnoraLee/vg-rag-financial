@@ -1,0 +1,26 @@
+{
+  "dataset": "ocr_annual_financials",
+  "raw_records": 12,
+  "staged_docs": 12,
+  "quarantined_records": 0,
+  "duplicates_removed": 0,
+  "total_chunks": 601,
+  "table_chunks": 445,
+  "table_chunk_ratio": 0.740432612312812,
+  "chunk_chars_min": 165,
+  "chunk_chars_median": 3378.0,
+  "chunk_chars_p95": 3591.0,
+  "chunk_chars_max": 6839,
+  "metadata_fill_rates": {
+    "company": 1.0,
+    "year": 1.0,
+    "period": 1.0,
+    "scope": 1.0,
+    "section": 0.7354409317803661,
+    "unit": 0.389351081530782,
+    "currency": 1.0,
+    "note_ref": 0.04658901830282862
+  },
+  "eval_samples_total": 0,
+  "eval_numeric_samples": 0
+}

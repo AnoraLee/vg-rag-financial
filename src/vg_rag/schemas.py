@@ -154,6 +154,37 @@ class EvalSample(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class StagedDocument(BaseModel):
+    """Silver-layer cleaned, validated, deduplicated financial document before chunking."""
+
+    doc_id: str
+    dataset: str
+    company: str = ""
+    year: int | None = None
+    period: str | None = None
+    scope: str | None = None
+    section: str | None = None
+    note_ref: str | None = None
+    unit: str | None = None
+    currency: str | None = None
+    number_locale: str = "en_US"  # "en_US" | "vi_VN"
+    source_path: str = ""
+    content_sha256: str = ""
+    text: str
+    is_table: bool = False
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class QuarantinedRecord(BaseModel):
+    """Rejected record captured during Silver-layer data quality gating."""
+
+    doc_id: str
+    dataset: str
+    source_path: str = ""
+    reasons: list[str] = Field(default_factory=list)
+    raw_preview: str = ""
+
+
 class RAGResult(BaseModel):
     """Complete result returned by any RAG pipeline."""
 

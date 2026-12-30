@@ -1,5 +1,6 @@
 paths:
   raw_data: data/raw
+  staged_data: data/staged
   processed_data: data/processed
   eval_data: data/eval
   qdrant_storage: storage/qdrant
@@ -15,7 +16,7 @@ embedder:
 
 retrieval:
   collection_name: vg_rag_financial
-  top_k: 5
+  top_k: 3
   prefetch_limit: 20
   use_dense: true
   use_sparse: true

@@ -35,21 +35,31 @@ vg-rag-financial/
 ### 1. Configure `.env`
 ```powershell
 Copy-Item .env.example .env
+# Add your HuggingFace token (HF_TOKEN=hf_...) into .env
 ```
 
-### 2. Download & normalize datasets
+### 2. Crawl Bronze raw data from HuggingFace Hub
 ```powershell
-uv run python scripts/01_download_datasets.py --dataset financebench
+uv run python scripts/00_crawl_raw_data.py --dataset financebench
+uv run python scripts/00_crawl_raw_data.py --dataset vietfintab --max-tables 200
+uv run python scripts/00_crawl_raw_data.py --dataset ocr_annual_financials --tickers FPT VCB SSI --years 2022 2023 --max-files 30
 ```
 
-### 3. Build Qdrant Local hybrid index
+### 3. Clean, validate, deduplicate, split & profile (Silver → Gold)
+```powershell
+uv run python scripts/01_clean_and_prepare_data.py --dataset financebench
+```
+
+See [docs/data_pipeline.md](docs/data_pipeline.md) for the Medallion DE architecture details.
+
+### 4. Build Qdrant Local hybrid index
 Stop Ollama first if running `bge-m3` on CUDA (4 GB VRAM):
 ```powershell
 ollama stop qwen3:4b
-uv run python scripts/02_build_index.py --dataset financebench --device cuda --recreate
+uv run python scripts/02_build_index.py --dataset financebench --device cpu --recreate
 ```
 
-### 4. Run Baseline, Multi-Step, and VG-RAG
+### 5. Run Baseline, Multi-Step, and VG-RAG
 Ensure `EMBEDDER_DEVICE=cpu` in `.env` so `qwen3:4b` uses GPU VRAM:
 ```powershell
 uv run python scripts/03_run_baseline.py --dataset financebench
@@ -62,7 +72,7 @@ To compare with Gemini API:
 uv run python scripts/04_run_vg_rag.py --mode vg_rag --dataset financebench --llm-config configs/llm_gemini.yaml
 ```
 
-### 5. Compare experiment runs
+### 6. Compare experiment runs
 ```powershell
 uv run python scripts/05_evaluate.py --dataset financebench --runs outputs/runs/baseline_financebench_ollama.jsonl outputs/runs/vg_rag_financebench_ollama.jsonl --output outputs/reports/comparison.md
 ```

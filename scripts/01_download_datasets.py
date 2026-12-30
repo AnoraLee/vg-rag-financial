@@ -31,7 +31,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--split", default="train", help="HuggingFace dataset split.")
     parser.add_argument("--limit", type=int, default=None, help="Optional max number of rows.")
-    parser.add_argument("--max-chars", type=int, default=2400, help="Max chunk size in characters.")
+    parser.add_argument("--max-chars", type=int, default=3600, help="Max chunk size in characters.")
     parser.add_argument("--base-config", default="configs/base.yaml")
     return parser.parse_args()
 

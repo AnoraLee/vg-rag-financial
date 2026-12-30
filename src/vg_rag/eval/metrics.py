@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from vg_rag.ingestion.loaders import _try_parse_numeric
 from vg_rag.schemas import EvalSample, RAGResult
 from vg_rag.verifier.calculator import parse_financial_number
 
@@ -76,7 +77,7 @@ def summarize_results(
 
         gold_num = sample.gold_numeric
         if gold_num is None:
-            gold_num = extract_numeric_answer(sample.gold_answer)
+            gold_num = _try_parse_numeric(sample.gold_answer)
         pred_num = res.final_numeric
         if pred_num is None:
             pred_num = extract_numeric_answer(res.final_answer)

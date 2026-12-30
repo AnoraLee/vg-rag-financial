@@ -1,6 +1,6 @@
 name: multistep
 mode: multistep
 dataset: financebench
-top_k: 5
+top_k: 3
 max_steps: 3
 description: Multi-step RAG with query decomposition and iterative retrieval (no verifier).

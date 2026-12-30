@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from vg_rag.schemas import DraftAnswer, RetrievedChunk, VerificationResult
 
 BASELINE_QA_SYSTEM = (
@@ -18,11 +20,11 @@ DECOMPOSE_QUERY_SYSTEM = (
 
 EXTRACT_AND_ANSWER_SYSTEM = (
     "You are a verifiable financial analyst working on audited financial statements and footnotes. "
-    "Extract every numeric fact directly from the provided evidence chunks with its exact chunk_id, "
-    "unit, currency, period, company, and scope (consolidated/separate). "
+    "Extract ONLY the 1 to 3 key numeric facts directly needed to answer the question (max 3 facts), "
+    "each with its exact chunk_id, unit, currency, and value. "
     "If calculation is needed, provide an explicit numeric arithmetic expression in `formula` "
     "(e.g. `(1250 - 1000) / 1000 * 100`) using ONLY numbers from `facts`. "
-    "Do not invent numbers. Respond ONLY with a valid JSON object matching the schema."
+    "Do not dump entire tables or invent numbers. Respond ONLY with a valid JSON object."
 )
 
 REFINE_WITH_VERIFIER_SYSTEM = (
@@ -33,28 +35,17 @@ REFINE_WITH_VERIFIER_SYSTEM = (
     "and use the exact verified arithmetic result. Respond ONLY with a valid JSON object."
 )
 
-_DRAFT_JSON_SCHEMA = """{
-  "answer_text": "Concise final answer with unit and period.",
-  "numeric_answer": 123.45,
-  "unit": "millions|billions|thousands|ones|percent|ratio|null",
-  "currency": "USD|VND|EUR|null",
-  "formula": "(a - b) / b * 100 or null",
-  "facts": [
-    {
-      "label": "Revenue FY2022",
-      "value": 1234.5,
-      "raw_text": "1,234.5",
-      "unit": "millions",
-      "currency": "USD",
-      "period": "FY2022",
-      "company": "Company Name",
-      "scope": "consolidated",
-      "chunk_id": "exact_chunk_id_from_evidence"
-    }
-  ],
-  "cited_chunk_ids": ["exact_chunk_id_from_evidence"],
-  "reasoning": "Brief grounded reasoning."
-}"""
+_DRAFT_FIELD_SPEC = """Return a single compact JSON object containing ONLY these keys:
+- answer_text (string): concise direct answer including the final number, unit, and reporting period.
+- numeric_answer (number or null): final numeric value if applicable, else null.
+- unit (string or null): one of "millions", "billions", "thousands", "ones", "percent", "ratio", or null.
+- currency (string or null): currency code such as "USD", "VND", "EUR", or null.
+- formula (string or null): numeric arithmetic expression using only numbers from facts, or null.
+- facts (array of AT MOST 3 objects): include ONLY the 1-3 key facts needed to answer the question. Each object has keys: label (str), value (number), unit (str|null), currency (str|null), chunk_id (exact chunk_id from Evidence headers).
+- cited_chunk_ids (array of strings): exact chunk_id values from the Evidence headers used.
+- reasoning (string): 1 concise sentence (max 40 words) grounded in the Evidence.
+
+Do NOT copy placeholder text or list unrelated table rows; derive every value and chunk_id from the Evidence above."""
 
 
 def format_evidence_chunks(chunks: list[RetrievedChunk]) -> str:
@@ -90,9 +81,9 @@ def format_evidence_chunks(chunks: list[RetrievedChunk]) -> str:
 def build_baseline_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
     evidence = format_evidence_chunks(chunks)
     return (
-        f"Question: {question}\n\n"
         f"Evidence:\n{evidence}\n\n"
-        f"Return JSON matching:\n{_DRAFT_JSON_SCHEMA}"
+        f"Question: {question}\n\n"
+        f"{_DRAFT_FIELD_SPEC}"
     )
 
 
@@ -101,17 +92,17 @@ def build_decompose_prompt(question: str, max_sub_queries: int = 3) -> str:
         f"Financial question: {question}\n\n"
         f"Generate up to {max_sub_queries} targeted retrieval queries covering entity, period, "
         "statement section, or footnote needed to answer the question.\n"
-        'Return JSON: {"sub_queries": ["query 1", "query 2"]}'
+        'Return a JSON object with a single key "sub_queries" containing a list of query strings.'
     )
 
 
 def build_extract_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
     evidence = format_evidence_chunks(chunks)
     return (
-        f"Question: {question}\n\n"
         f"Evidence:\n{evidence}\n\n"
-        "Extract grounded facts and compute the answer. Copy `chunk_id` verbatim from the headers.\n"
-        f"Return JSON matching:\n{_DRAFT_JSON_SCHEMA}"
+        f"Question: {question}\n\n"
+        "Extract grounded facts from the Evidence above and compute the answer.\n"
+        f"{_DRAFT_FIELD_SPEC}"
     )
 
 
@@ -122,17 +113,28 @@ def build_refine_prompt(
     verification: VerificationResult,
 ) -> str:
     evidence = format_evidence_chunks(chunks)
-    prev_json = previous_draft.model_dump_json(indent=2)
+    prev_summary = json.dumps(
+        {
+            "answer_text": previous_draft.answer_text,
+            "numeric_answer": previous_draft.numeric_answer,
+            "unit": previous_draft.unit,
+            "currency": previous_draft.currency,
+            "formula": previous_draft.formula,
+            "cited_chunk_ids": previous_draft.cited_chunk_ids,
+        },
+        ensure_ascii=False,
+    )
     computed_note = (
         f"\nSymbolic Python calculator result for previous formula: {verification.computed_value}\n"
         if verification.computed_value is not None
         else ""
     )
     return (
-        f"Question: {question}\n\n"
         f"Updated Evidence:\n{evidence}\n\n"
-        f"Previous Draft:\n{prev_json}\n\n"
+        f"Question: {question}\n\n"
+        f"Previous Draft Summary: {prev_summary}\n\n"
         f"Verification Errors To Fix:\n{verification.feedback_prompt}\n"
         f"{computed_note}\n"
-        f"Produce a corrected JSON answer matching:\n{_DRAFT_JSON_SCHEMA}"
+        "Revise the answer to fix every listed error.\n"
+        f"{_DRAFT_FIELD_SPEC}"
     )

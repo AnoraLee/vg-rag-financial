@@ -203,3 +203,190 @@ def test_baseline_and_multistep_pipelines_and_metrics() -> None:
     summary = summarize_results(samples, [base_res])
     assert summary["numeric_accuracy"] == pytest.approx(1.0)
     assert summary["mean_evidence_recall"] == pytest.approx(1.0)
+
+
+def test_vg_rag_stops_early_on_exhausted_re_retrieve() -> None:
+    chunks = [
+        RetrievedChunk(
+            chunk=DocumentChunk(
+                chunk_id="c_main",
+                text="Total debt in FY2023 was 500 million USD. See Note 14 for details.",
+                metadata=ChunkMetadata(
+                    company="Acme",
+                    year=2023,
+                    scope="consolidated",
+                    unit="millions",
+                    currency="USD",
+                ),
+            ),
+            score=0.9,
+        )
+    ]
+    retriever = _FakeRetriever(chunks)
+    llm = _SequenceLLM(
+        [
+            {
+                "answer_text": "500 million USD",
+                "numeric_answer": 500.0,
+                "unit": "millions",
+                "currency": "USD",
+                "facts": [
+                    {
+                        "label": "Total Debt",
+                        "value": 500,
+                        "unit": "millions",
+                        "currency": "USD",
+                        "chunk_id": "c_main",
+                    }
+                ],
+                "cited_chunk_ids": ["c_main"],
+            }
+        ]
+    )
+    verifier = RuleBasedVerifier()
+    pipeline = VerifierGuidedRAGPipeline(
+        retriever=retriever,
+        llm=llm,  # type: ignore[arg-type]
+        verifier=verifier,
+        max_steps=4,
+    )
+
+    res = pipeline.run(
+        "What is the short-term debt maturing per Note 14 in FY2023 (in millions USD)?",
+        sample_id="s_exhaust",
+        known_company="Acme",
+    )
+    assert res.verified is False
+    assert res.num_steps == 2
+    assert res.steps[-1].action_taken == "re_retrieve_exhausted"
+    assert llm.calls == 1
+
+
+def test_openai_client_disables_ollama_thinking_and_uses_json_mode() -> None:
+    from types import SimpleNamespace
+
+    from vg_rag.config import LLMConfig
+    from vg_rag.llm import OpenAICompatibleLLMClient
+
+    cfg = LLMConfig(
+        provider="ollama",
+        base_url="http://localhost:11434/v1",
+        api_key="ollama",
+        model="qwen3:4b",
+        disable_thinking=True,
+        num_ctx=6144,
+        repeat_penalty=1.1,
+    )
+    client = OpenAICompatibleLLMClient(cfg)
+    captured: dict[str, Any] = {}
+
+    def _fake_create(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"answer_text": "ok"}'))]
+        )
+
+    client._client.chat.completions.create = _fake_create  # type: ignore[method-assign]
+    parsed = client.generate_json("Return JSON")
+    assert parsed == {"answer_text": "ok"}
+    assert captured["reasoning_effort"] == "none"
+    assert captured["extra_body"] == {
+        "think": False,
+        "options": {"num_ctx": 6144, "repeat_penalty": 1.1},
+    }
+    assert captured["response_format"] == {"type": "json_object"}
+    assert not captured["messages"][-1]["content"].startswith("/no_think")
+
+
+def test_openai_client_retries_on_internal_server_error() -> None:
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    from vg_rag.config import LLMConfig
+    from vg_rag.llm import OpenAICompatibleLLMClient
+
+    cfg = LLMConfig(
+        provider="ollama",
+        base_url="http://localhost:11434/v1",
+        api_key="ollama",
+        model="qwen3:4b",
+        temperature=0.1,
+        max_tokens=768,
+    )
+    client = OpenAICompatibleLLMClient(cfg)
+    calls: list[dict[str, Any]] = []
+
+    def _flaky_create(**kwargs: Any) -> Any:
+        calls.append(dict(kwargs))
+        if len(calls) == 1:
+            req = httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+            resp = httpx.Response(500, request=req)
+            raise openai.InternalServerError("token repeat limit reached", response=resp, body=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"answer_text": "1577"}'))]
+        )
+
+    client._client.chat.completions.create = _flaky_create  # type: ignore[method-assign]
+    parsed = client.generate_json("Extract CapEx")
+    assert parsed == {"answer_text": "1577"}
+    assert len(calls) == 2
+    assert calls[1]["temperature"] == pytest.approx(0.25)
+    assert calls[1]["max_tokens"] == 512
+
+
+def test_summarize_results_ignores_prose_gold_answers() -> None:
+    from vg_rag.schemas import RAGResult
+
+    samples = [
+        EvalSample(
+            sample_id="num1",
+            dataset="financebench",
+            question="CapEx FY2018?",
+            gold_answer="$1577.00",
+            gold_numeric=1577.0,
+        ),
+        EvalSample(
+            sample_id="prose1",
+            dataset="financebench",
+            question="What drove operating margin change for 3M?",
+            gold_answer="Operating Margin for 3M in FY2022 decreased by 1.7% due to one-off charges.",
+            gold_numeric=None,
+        ),
+    ]
+    results = [
+        RAGResult(sample_id="num1", mode="vg_rag", question="CapEx?", final_answer="1577", final_numeric=1577.0),
+        RAGResult(sample_id="prose1", mode="vg_rag", question="Margin?", final_answer="SG&A increased"),
+    ]
+    summary = summarize_results(samples, results)
+    assert summary["numeric_evaluable"] == 1
+    assert summary["numeric_accuracy"] == pytest.approx(1.0)
+
+
+def test_generate_json_recovers_truncated_json_without_raw_dump() -> None:
+    from types import SimpleNamespace
+
+    from vg_rag.config import LLMConfig
+    from vg_rag.llm import OpenAICompatibleLLMClient
+
+    cfg = LLMConfig(provider="ollama", model="qwen3:4b")
+    client = OpenAICompatibleLLMClient(cfg)
+    truncated = (
+        '{\n  "answer_text": "8.74 billion USD",\n  "numeric_answer": 8.74,\n'
+        '  "unit": "billions",\n  "currency": "USD",\n'
+        '  "facts": [{"label": "Net PP&E", "value": 8738, "chunk_id": "c_3m_2018"}'
+    )
+    client._client.chat.completions.create = lambda **kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        choices=[SimpleNamespace(message=SimpleNamespace(content=truncated))]
+    )
+    parsed = client.generate_json("Return JSON")
+    assert parsed["answer_text"] == "8.74 billion USD"
+    assert parsed["numeric_answer"] == pytest.approx(8.74)
+    assert parsed["unit"] == "billions"
+    assert parsed["currency"] == "USD"
+    assert parsed["cited_chunk_ids"] == ["c_3m_2018"]
+    assert not parsed["answer_text"].startswith("{")
+
+
+
