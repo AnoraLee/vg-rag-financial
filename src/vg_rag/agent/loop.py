@@ -60,6 +60,24 @@ AGENT_SYSTEM = (
     "and nothing else."
 )
 
+# How a claim must be written. The same text goes to every method that writes claims, so
+# that no method is told more than another about what the checks expect.
+CLAIM_RULES = (
+    "How to write a claim:\n"
+    '- "quote": copy it from the page character for character: a row label followed by the '
+    "number. Keep brackets, dashes and commas as printed and add nothing of your own, no $ "
+    "sign and no extra words.\n"
+    '- "value": the number in the quote, written as a plain number. For a number printed in '
+    "brackets, leave the brackets out.\n"
+    '- "unit": the unit of that number as the page states it, for example "USD millions" '
+    "under a table headed (Millions).\n"
+    "- When the pages do not show a figure, write no claim for it. Never write a placeholder "
+    "such as 0.\n"
+    'Example: a page prints the lines "Purchases of equipment", "(1,234)", "(1,100)" in a '
+    'table headed (Millions). A correct claim has "value": 1234, "unit": "USD millions", '
+    '"quote": "Purchases of equipment (1,234)".'
+)
+
 _HELP_HEAD = "Choose ONE action and reply with its JSON object only:"
 _HELP = {
     "SEARCH": (
@@ -72,8 +90,7 @@ _HELP = {
         '{"action": "PROPOSE", "slot": "<slot id>", "value": <number>, '
         '"unit": "<unit of that number>", "quote": "<text copied from the page>", '
         '"page": "<page ref>"}\n'
-        "  record a figure for a lookup slot. Copy the quote word for word from that page; "
-        "it must contain the number."
+        "  record a figure for a lookup slot, written by the rules below."
     ),
     "CALC": (
         '{"action": "CALC", "slot": "<derived slot id>"}\n'
@@ -85,13 +102,14 @@ _HELP = {
         "  finish: the available reports do not contain the figures."
     ),
 }
-ACTIONS_HELP = "\n".join([_HELP_HEAD, *_HELP.values()])
+ACTIONS_HELP = "\n".join([_HELP_HEAD, *_HELP.values(), CLAIM_RULES])
 GUIDED_HELP = "\n".join(
     [
         _HELP_HEAD,
         *(text for name, text in _HELP.items() if name != "ANSWER"),
         "Every PROPOSE is checked by fixed rules as soon as it is made. When every slot is "
         "verified the system answers by itself, so there is no ANSWER action here.",
+        CLAIM_RULES,
     ]
 )
 LAST_STEP_HELP = (

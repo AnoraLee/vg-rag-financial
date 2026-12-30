@@ -30,6 +30,7 @@ from vg_rag.verifier.claim_checks import Claim, verify_claim
 
 from .environment import Environment
 from .loop import (
+    CLAIM_RULES,
     AgentConfig,
     Candidate,
     Decision,
@@ -58,9 +59,8 @@ TURN_SYSTEM = (
 
 READ_HELP = (
     "Write one claim for each lookup slot that still needs a figure, using only the pages "
-    "above. Leave a slot out when the pages do not show its figure. Copy each quote word for "
-    "word from its page; the quote must contain the number. The program computes the derived "
-    "slots.\n"
+    "above. The program computes the derived slots.\n"
+    f"{CLAIM_RULES}\n"
     'Reply with {"claims": [{"slot": "<slot id>", "value": <number>, '
     '"unit": "<unit of that number>", "quote": "<text copied from the page>", '
     '"page": "<page ref>"}]}. An empty list means the pages show none of the figures.'
