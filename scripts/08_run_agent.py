@@ -26,6 +26,7 @@ lock is off. Give the environment a `published` table and pass `tau` to switch i
 from __future__ import annotations
 
 import argparse
+import textwrap
 from collections import Counter
 from pathlib import Path
 
@@ -99,18 +100,34 @@ def refusal_kinds(results: list[RAGResult]) -> Counter[str]:
     return kinds
 
 
-def print_traces(samples: list, results: list[RAGResult]) -> None:
-    """Show every question step by step: what was done, and the model's own JSON behind it."""
+def print_traces(samples: list, results: list[RAGResult], width: int = 64) -> None:
+    """Show every question step by step: what was done, and the model's own JSON behind it.
+
+    Lines are folded at `width` characters so that a notebook shows them without sideways
+    scrolling.
+    """
+
+    def show(label: str, text: str) -> None:
+        print(
+            textwrap.fill(
+                " ".join(text.split()),
+                width=width,
+                initial_indent=label,
+                subsequent_indent=" " * len(label),
+            )
+        )
+
     by_id = {sample.sample_id: sample for sample in samples}
     for result in results:
         sample = by_id.get(result.sample_id)
         gold = sample.gold_answer if sample else "?"
-        print(f"\n=== {result.sample_id} | gold: {str(gold)[:80]} | answer: {result.final_answer[:80]}")
-        print(f"    Q: {result.question[:300]}")
+        print()
+        show("=== ", f"{result.sample_id} | gold: {str(gold)[:80]} | answer: {result.final_answer[:80]}")
+        show("Q:  ", result.question[:400])
         for step in result.steps:
-            print(f"    {step.step:>2} | {step.action_taken[:400]}")
+            show(f"{step.step:>2} | ", step.action_taken[:600])
             if step.query and step.query[:1] in "{[":
-                print(f"       model: {step.query[:1500]}")
+                show("   model: ", step.query[:1500])
 
 
 def parse_args() -> argparse.Namespace:
