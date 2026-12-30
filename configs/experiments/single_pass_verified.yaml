@@ -1,0 +1,6 @@
+name: single_pass_verified
+mode: vg_rag
+dataset: financebench
+top_k: 3
+max_steps: 1
+description: Single-pass RAG + Verifier. One retrieval, one answer, then the final rule check (the VG-RAG loop stopped after its first step).
