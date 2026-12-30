@@ -25,6 +25,7 @@ from vg_rag.eval import format_summary_markdown, run_evaluation
 from vg_rag.eval.selective import format_selective_table, selective_summary
 from vg_rag.indexing import BGEM3Embedder, QdrantHybridStore
 from vg_rag.ingestion import load_chunks_jsonl, load_eval_samples_jsonl
+from vg_rag.ingestion.loaders import _try_parse_numeric
 from vg_rag.llm import OpenAICompatibleLLMClient
 from vg_rag.retrieval import HybridRetriever
 from vg_rag.schemas import RAGResult, StepTrace
@@ -73,6 +74,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-name", default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
+        "--numeric-only",
+        action="store_true",
+        help="Keep only questions whose gold answer is a number (the agent answers with a number).",
+    )
+    parser.add_argument(
         "--max-steps",
         type=int,
         default=None,
@@ -99,6 +105,12 @@ def main() -> None:
         else Path(cfg.paths.eval_data) / f"{args.dataset}_eval.jsonl"
     )
     samples = load_eval_samples_jsonl(eval_path)
+    if args.numeric_only:
+        samples = [
+            sample
+            for sample in samples
+            if sample.gold_numeric is not None or _try_parse_numeric(sample.gold_answer) is not None
+        ]
     if args.limit is not None:
         samples = samples[: args.limit]
 
