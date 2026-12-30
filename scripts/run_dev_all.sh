@@ -3,6 +3,7 @@
 #
 #   bash scripts/run_dev_all.sh                 # all of them, the most important first
 #   bash scripts/run_dev_all.sh vg_rag react    # only these
+#   VG_QUOTE_MATCH=loose PREFIX=loose bash scripts/run_dev_all.sh vg_rag   # a variant, kept apart
 #
 # The dev split is used so that the test split stays untouched while the code still changes.
 # Each run writes outputs/runs/dev_<name>.jsonl and outputs/reports/dev_<name>.json, and its
@@ -15,6 +16,7 @@ set -u
 DATASET=${DATASET:-financebench}
 EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_dev.jsonl}
 LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama_t0.yaml}
+PREFIX=${PREFIX:-dev}  # run names are <PREFIX>_<name>; use another prefix for a variant
 
 declare -A COMMAND=(
   [vg_rag]="scripts/08_run_agent.py --mode vg_rag --numeric-only"
@@ -41,30 +43,32 @@ fi
 
 mkdir -p outputs/logs
 echo "dev file: $EVAL_FILE ($(wc -l < "$EVAL_FILE") questions) | LLM config: $LLM_CONFIG"
+echo "run names: ${PREFIX}_<name> | quote check: ${VG_QUOTE_MATCH:-exact}"
 for name in "${NAMES[@]}"; do
   if [ -z "${COMMAND[$name]:-}" ]; then
     echo "unknown configuration: $name"
     continue
   fi
-  log="outputs/logs/dev_${name}.log"
+  log="outputs/logs/${PREFIX}_${name}.log"
   echo "[$(date +%H:%M:%S)] start ${name}"
   # The command is split into words on purpose.
   # shellcheck disable=SC2086
   uv run python ${COMMAND[$name]} --dataset "$DATASET" --eval-file "$EVAL_FILE" \
-    --llm-config "$LLM_CONFIG" --run-name "dev_${name}" > "$log" 2>&1
+    --llm-config "$LLM_CONFIG" --run-name "${PREFIX}_${name}" > "$log" 2>&1
   echo "[$(date +%H:%M:%S)] done  ${name} (exit $?)"
   grep -E "Total samples|Numerical Accuracy|Avg Steps|Avg Latency" "$log" | sed 's/^/    /'
   # One mark per numeric question, in file order: C correct, W wrong, R refused. Printed now
   # so the outcome of every question is on screen even if the machine is lost later.
-  if [ -f "outputs/runs/dev_${name}.jsonl" ]; then
+  if [ -f "outputs/runs/${PREFIX}_${name}.jsonl" ]; then
     uv run python scripts/10_compare_runs.py --compact --dataset "$DATASET" \
-      --eval-file "$EVAL_FILE" --strip-prefix dev_ --runs "outputs/runs/dev_${name}.jsonl" \
+      --eval-file "$EVAL_FILE" --strip-prefix "${PREFIX}_" \
+      --runs "outputs/runs/${PREFIX}_${name}.jsonl" \
       2>/dev/null | sed 's/^/    /'
   fi
 done
 echo "[$(date +%H:%M:%S)] all done"
 # The same marks as a table with the question ids, then Cov, Acc and SelAcc of every dev run.
-if ls outputs/runs/dev_*.jsonl > /dev/null 2>&1; then
+if ls outputs/runs/"${PREFIX}"_*.jsonl > /dev/null 2>&1; then
   uv run python scripts/10_compare_runs.py --dataset "$DATASET" --eval-file "$EVAL_FILE" \
-    --strip-prefix dev_ --runs outputs/runs/dev_*.jsonl 2>/dev/null
+    --strip-prefix "${PREFIX}_" --runs outputs/runs/"${PREFIX}"_*.jsonl 2>/dev/null
 fi

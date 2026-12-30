@@ -29,6 +29,7 @@ from vg_rag.verifier.claim_checks import (
     open_failures,
     parse_numbers,
     phi,
+    quote_on_page,
     unit_scale,
     verify_claim,
 )
@@ -295,3 +296,44 @@ def test_phi_and_open_failures_on_the_running_example() -> None:
 def test_best_claim_of_a_slot_is_the_first_one_on_a_tie() -> None:
     verdicts = {"s1": [_verdict(quote=False), _verdict(num=False)]}
     assert open_failures([S1], verdicts) == [("s1", ["quote"])]
+
+
+# Two passages as the FinanceBench text has them: the label and its figures on separate lines,
+# no dollar sign; and a label whose spaces were lost when the PDF was read.
+BALANCE_SHEET = (
+    "Prepaid expenses and other current assets\n1,968\n1,130\n"
+    "Total current assets\n16,525\n15,134\nProperty, plant and equipment, net\n4,744\n"
+)
+CASH_FLOW = "(47,478)\n(27,624)\nNetcashprovidedbyoperatingactivities\n381,603\n465,699\n"
+
+
+def test_exact_quote_check_rejects_a_quote_with_an_added_dollar_sign(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("VG_QUOTE_MATCH", raising=False)
+
+    assert quote_on_page("Total current assets 16,525", BALANCE_SHEET) is True
+    assert quote_on_page("Total current assets $16,525", BALANCE_SHEET) is False
+    assert quote_on_page("Net cash provided by operating activities 381,603", CASH_FLOW) is False
+
+
+def test_loose_quote_check_ignores_spaces_and_symbols_but_no_letter_or_digit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VG_QUOTE_MATCH", "loose")
+
+    assert quote_on_page("Total current assets $16,525", BALANCE_SHEET) is True
+    assert quote_on_page("Net cash provided by operating activities $381,603", CASH_FLOW) is True
+    assert quote_on_page("current assets 16,525 15,134", BALANCE_SHEET) is True  # starts mid-label
+
+    assert quote_on_page("Total current assets $16,526", BALANCE_SHEET) is False  # other number
+    assert quote_on_page("Total current assets 6,525", BALANCE_SHEET) is False  # part of a number
+    assert quote_on_page("Total assets 16,525", BALANCE_SHEET) is False  # a word left out
+    assert quote_on_page("Total current assets 15,134", BALANCE_SHEET) is False  # a number skipped
+    assert quote_on_page("Total current liabilities 16,525", BALANCE_SHEET) is False
+    assert quote_on_page(" $ ", BALANCE_SHEET) is False  # nothing left to compare
+
+    page = D1_P12.model_copy(update={"text": BALANCE_SHEET})
+    claim = C1.model_copy(update={"quote": "Total current assets $16,525"})
+    assert check_quote(claim, page) is True
+    assert check_quote(claim, None) is False

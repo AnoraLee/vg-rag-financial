@@ -45,6 +45,7 @@ from vg_rag.verifier.claim_checks import (
     open_failures,
     parse_period,
     phi,
+    quote_on_page,
     scope_key,
     unit_scale,
     verify_claim,
@@ -529,8 +530,8 @@ def page_for_claim(payload: dict[str, Any], episode: Episode) -> SourcePage | No
         return episode.page_of(payload.get("page"))
     if episode.view_is_full_page and len(episode.view) == 1:
         return episode.view[0]
-    quote = normalize_text(_text(payload, "quote") or "")  # as the quote check reads it
-    holding = [page for page in episode.view if quote and quote in normalize_text(page.text)]
+    quote = _text(payload, "quote") or ""
+    holding = [page for page in episode.view if quote_on_page(quote, page.text)]  # as the quote check
     return holding[0] if len(holding) == 1 else None
 
 

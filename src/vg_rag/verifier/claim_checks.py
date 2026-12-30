@@ -16,6 +16,7 @@ or scope is not evidence.
 from __future__ import annotations
 
 import math
+import os
 import re
 import unicodedata
 from datetime import date
@@ -107,6 +108,7 @@ class ClaimVerdict(BaseModel):
 _EOL_HYPHEN_RE = re.compile(r"-[ \t]*\r?\n[ \t]*")
 _SPACE_RE = re.compile(r"\s+")
 _NUMBER_RE = re.compile(r"(?<![\w.,])\d[\d.,]*\d|(?<![\w.,])\d")
+_SEGMENT_RE = re.compile(r"\d[\d.,]*\d|\d|[^\W\d_]+")  # a number as written, or a run of letters
 _NOT_A_UNIT = r"(?!\s*(?:lệ|suất|giá|trọng))"  # "tỷ lệ", "tỷ suất", ... are not money units
 _INLINE_UNIT_RE = re.compile(
     rf"\s*(nghìn tỷ|ngàn tỷ|tỷ{_NOT_A_UNIT}|tỉ{_NOT_A_UNIT}|triệu|nghìn|ngàn|"
@@ -258,12 +260,71 @@ def check_time(page: SourcePage | None, tau: date | None) -> bool:
     return page.published_on is not None and page.published_on <= tau
 
 
+def _segments(text: str) -> list[str]:
+    """The letters and numbers of a text, in order: neighbouring words joined, numbers whole.
+
+    "Property, plant and equipment net $8,738" -> ["propertyplantandequipmentnet", "8,738"].
+    Spaces, line breaks and symbols such as "$" or "(" are dropped; no letter or digit is.
+    """
+    segments: list[str] = []
+    for token in _SEGMENT_RE.findall(normalize_text(text)):
+        if not token[0].isdigit() and segments and not segments[-1][0].isdigit():
+            segments[-1] += token
+        else:
+            segments.append(token)
+    return segments
+
+
+def _loose_match(quote: str, page_text: str) -> bool:
+    """True when the quote's letters and numbers stand on the page in the same order.
+
+    A number must equal a whole number of the page, so "6,525" does not match "16,525". Words
+    are compared with the spaces taken out, because some PDF text has lost them
+    ("Netcashprovidedbyoperatingactivities"). The quote may begin and end inside a run of
+    words, but it cannot skip a word or a number that stands between its two ends.
+    """
+    wanted, found = _segments(quote), _segments(page_text)
+    if not wanted:
+        return False
+    last = len(wanted) - 1
+    for start in range(len(found) - last):
+        for offset, want in enumerate(wanted):
+            have = found[start + offset]
+            if want[0].isdigit():
+                same = have == want
+            elif last == 0:
+                same = want in have
+            elif offset == 0:
+                same = have.endswith(want)
+            elif offset == last:
+                same = have.startswith(want)
+            else:
+                same = have == want
+            if not same:
+                break
+        else:
+            return True
+    return False
+
+
+def quote_on_page(quote: str, page_text: str) -> bool:
+    """True when the page holds the quote.
+
+    Default ("exact"): word for word after `normalize_text`, as the proposal defines the
+    quote check. With the environment variable VG_QUOTE_MATCH=loose the comparison ignores
+    spaces and symbols and keeps every letter and digit (`_loose_match`). The loose mode is
+    an experiment: a quote such as "Total current assets $16,525" fails the exact check on a
+    page that prints the label and "16,525" on two lines without the dollar sign.
+    """
+    if os.environ.get("VG_QUOTE_MATCH", "exact") == "loose":
+        return _loose_match(quote, page_text)
+    normalised = normalize_text(quote)
+    return bool(normalised) and normalised in normalize_text(page_text)
+
+
 def check_quote(claim: Claim, page: SourcePage | None) -> bool:
     """quote: the quote is on the cited page word for word, after normalisation."""
-    if page is None:
-        return False
-    quote = normalize_text(claim.quote)
-    return bool(quote) and quote in normalize_text(page.text)
+    return page is not None and quote_on_page(claim.quote, page.text)
 
 
 def check_num(claim: Claim, page: SourcePage | None) -> bool:
