@@ -2,9 +2,10 @@
 
 One line per numeric question: its outcome (C correct, W wrong, R refused), the gold answer,
 the answer given, the number of LLM calls, the last score, one mark per step and, for a
-refusal, its reasons. The marks: S search, O open, P+ claim recorded, P- claim turned down,
-C calc, A answer, X the agent's own refusal, T one turn of a pass-based baseline, ? a step
-that was not a valid action.
+refusal, its reasons. The marks: S search, O open, P+ claim that passed the six checks when
+proposed, P- claim that failed one, P claim only recorded (not checked at that step), C calc,
+A answer, X the agent's own refusal, T one turn of a pass-based baseline, ? a step that was
+not a valid action.
 
   uv run python scripts/11_show_traces.py --eval-file data/eval/financebench_dev.jsonl \
       --run outputs/runs/dev_vg_rag.jsonl

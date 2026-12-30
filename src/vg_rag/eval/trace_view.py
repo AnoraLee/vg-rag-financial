@@ -22,8 +22,10 @@ _END_WORDS = ("answered", "refused")
 def step_marks(result: RAGResult) -> str:
     """One mark per action step, in order.
 
-    S search, O open a page, P+ a claim that was recorded, P- a claim that was turned down,
-    C calc, A answer, X the agent's own refusal, ? a step that was not a valid action.
+    S search, O open a page, P+ a claim that passed all six checks when it was proposed,
+    P- a claim that failed a check then, P a claim that was only recorded (the method does
+    not check at that step), C calc, A answer, X the agent's own refusal, ? a step that was
+    not a valid action.
     Steps of the pass-based baselines are logged as `PASS n | ...` and shown as T (turn).
     """
     marks = []
@@ -35,7 +37,8 @@ def step_marks(result: RAGResult) -> str:
         if word == "PASS":
             marks.append("T")
         elif word == "PROPOSE":
-            marks.append("P+" if "-> recorded" in line else "P-")
+            checked = "+" if "-> passed" in line else "-" if "-> failed" in line else ""
+            marks.append("P" + checked)
         else:
             marks.append(ACTION_MARKS.get(word, "?"))
     return " ".join(marks)

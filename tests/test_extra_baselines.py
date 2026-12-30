@@ -284,9 +284,9 @@ def test_trace_view_puts_one_question_on_one_line() -> None:
     logged = [
         "SLOTS s1=capex|MMM|FY2018|consolidated; answer=s1",
         'SEARCH "3M capital expenditures 2018" -> P1, P2 | phi 0.00 -> 0.00 | candidate 1 of 3',
-        "PROPOSE s1 = 1577 million (P2) -> quote: not found on the page | phi 0.00 -> 0.83",
+        "PROPOSE s1 = 1577 million (P2) -> failed quote | phi 0.00 -> 0.83",
         "this is not an action",
-        "PROPOSE s1 = 1577 million (P2) -> recorded | phi 0.83 -> 1.00 | candidate 2 of 3",
+        "PROPOSE s1 = 1577 million (P2) -> passed all checks | phi 0.83 -> 1.00 | candidate 2 of 3",
         "ANSWER",
         "answered",
     ]
@@ -301,6 +301,10 @@ def test_trace_view_puts_one_question_on_one_line() -> None:
     assert question_line(_samples()[0], answered) == (
         "n1 C | gold 100 | ans 100.0 | calls 13 | phi 1.00 | S P- ? P+ A"
     )
+    unchecked = answered.model_copy(
+        update={"steps": [StepTrace(step=1, query="", action_taken="PROPOSE s1 = 5 (P1) -> recorded")]}
+    )
+    assert step_marks(unchecked) == "P"
     assert step_lines(answered, limit=12)[1] == '1. SEARCH "3M c'
 
     refused_steps = [
