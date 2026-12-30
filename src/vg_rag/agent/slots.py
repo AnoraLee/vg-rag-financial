@@ -1,0 +1,205 @@
+"""Turning a question into slots: one LLM call, then a program checks the result.
+
+A slot is one figure the question needs. A lookup slot is (metric, ticker, period, scope)
+and is read from a report. A derived slot is a formula over other slots and is computed
+by the program, never by the model. If the model's output does not pass the checks after
+two tries, the system refuses instead of guessing what the question means.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from pydantic import BaseModel
+
+from vg_rag.llm.client import LLMClientProtocol
+from vg_rag.verifier.calculator import UnsafeExpressionError, safe_eval_expression
+from vg_rag.verifier.claim_checks import Slot, parse_period, scope_key
+
+MAX_SLOTS = 6
+MAX_TICKERS_IN_PROMPT = 150
+FORMULA_FUNCTIONS = {"abs", "round", "min", "max"}
+
+_ID_RE = re.compile(r"[A-Za-z]\w{0,7}")
+_NAME_RE = re.compile(r"[A-Za-z_]\w*")
+
+DECOMPOSE_SYSTEM = (
+    "You turn a question about company financial reports into the list of figures needed "
+    "to answer it. Respond ONLY with a valid JSON object."
+)
+
+
+class Decomposition(BaseModel):
+    """The slots of a question and which of them is the final answer."""
+
+    slots: list[Slot]
+    answer_slot: str
+
+    def by_id(self) -> dict[str, Slot]:
+        return {slot.slot_id: slot for slot in self.slots}
+
+
+def label_key(label: str) -> str:
+    """Compare names without case, spaces or punctuation: "Activision Blizzard" = "ACTIVISIONBLIZZARD"."""
+    return re.sub(r"[^0-9a-z]", "", label.casefold())
+
+
+def build_decompose_prompt(
+    question: str,
+    tickers: list[str],
+    problems: list[str] | None = None,
+) -> str:
+    lines = [
+        f"Question: {question}",
+        "",
+        "List every figure needed to answer the question.",
+        '- A lookup figure is read from a report: give "metric", "ticker", "period", "scope", "unit".',
+        '- A derived figure is computed from other figures: give "formula" over their ids, and "unit".',
+        "",
+        "Rules:",
+    ]
+    if tickers and len(tickers) <= MAX_TICKERS_IN_PROMPT:
+        lines.append(f'- "ticker" must be exactly one of: {", ".join(tickers)}')
+    lines += [
+        '- "period" is a fiscal year such as "2023", or a quarter such as "Q2 2024".',
+        '- "scope" is "consolidated", or "separate" when the question asks for the parent company alone.',
+        '- "unit" is the unit the question wants the figure in (for example "USD millions", '
+        '"tỷ đồng" or "%"), or null when it names none.',
+        "- A formula may use + - * / ( ) and abs(). For a percentage, multiply by 100 in the formula.",
+        '- "answer" is the id of the figure the question finally asks for.',
+        "",
+        "Return a single JSON object of this shape:",
+        '{"slots": [{"id": "s1", "metric": "<metric>", "ticker": "<ticker>", "period": "<period>", '
+        '"scope": "consolidated", "unit": "<unit or null>"}, '
+        '{"id": "s2", "formula": "<formula over ids>", "unit": "<unit or null>"}], '
+        '"answer": "<id>"}',
+    ]
+    if problems:
+        lines += ["", "Your previous output was rejected:"] + [f"- {item}" for item in problems]
+    return "\n".join(lines)
+
+
+def _text(item: dict[str, Any], key: str) -> str | None:
+    value = item.get(key)
+    if value is None or str(value).strip().lower() in {"", "null", "none"}:
+        return None
+    return str(value).strip()
+
+
+def evaluate_formula(formula: str, values: dict[str, float]) -> float | None:
+    """Compute a derived slot: put the operand values into the formula and evaluate it safely."""
+    expression = formula
+    for name in sorted(values, key=len, reverse=True):
+        expression = re.sub(rf"\b{re.escape(name)}\b", f"({values[name]!r})", expression)
+    try:
+        return safe_eval_expression(expression)
+    except ZeroDivisionError:
+        return None
+    except (UnsafeExpressionError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def _has_cycle(slot_id: str, slots: dict[str, Slot], path: frozenset[str] = frozenset()) -> bool:
+    if slot_id in path:
+        return True
+    slot = slots.get(slot_id)
+    if slot is None:
+        return False
+    return any(_has_cycle(op, slots, path | {slot_id}) for op in slot.operands)
+
+
+def parse_decomposition(
+    payload: dict[str, Any],
+    tickers: list[str],
+) -> tuple[Decomposition | None, list[str]]:
+    """Check the model's output by program. Returns (decomposition, problems)."""
+    problems: list[str] = []
+    raw_slots = payload.get("slots")
+    if not isinstance(raw_slots, list) or not raw_slots:
+        return None, ['"slots" must be a non-empty list']
+    if len(raw_slots) > MAX_SLOTS:
+        problems.append(f"at most {MAX_SLOTS} slots are allowed")
+
+    catalogue = {label_key(ticker): ticker for ticker in tickers}
+    slots: dict[str, Slot] = {}
+    for item in raw_slots[:MAX_SLOTS]:
+        if not isinstance(item, dict):
+            problems.append("every slot must be a JSON object")
+            continue
+        slot_id = _text(item, "id") or ""
+        if not _ID_RE.fullmatch(slot_id) or slot_id in slots:
+            problems.append(f"slot id {slot_id!r} is missing, malformed or repeated")
+            continue
+
+        formula = _text(item, "formula")
+        if formula:
+            operands = [n for n in dict.fromkeys(_NAME_RE.findall(formula)) if n not in FORMULA_FUNCTIONS]
+            slots[slot_id] = Slot(
+                slot_id=slot_id, unit=_text(item, "unit"), operands=operands, formula=formula
+            )
+            continue
+
+        metric, ticker, period = _text(item, "metric"), _text(item, "ticker"), _text(item, "period")
+        scope = scope_key(_text(item, "scope") or "consolidated")
+        if not metric:
+            problems.append(f"{slot_id}: metric is missing")
+        if not ticker:
+            problems.append(f"{slot_id}: ticker is missing")
+        elif catalogue and label_key(ticker) not in catalogue:
+            problems.append(f"{slot_id}: ticker {ticker!r} is not in the list of companies")
+        if parse_period(period)[0] is None:
+            problems.append(f"{slot_id}: period {period!r} has no year")
+        if scope not in {"consolidated", "separate"}:
+            problems.append(f'{slot_id}: scope must be "consolidated" or "separate"')
+        slots[slot_id] = Slot(
+            slot_id=slot_id,
+            metric=metric or "",
+            ticker=catalogue.get(label_key(ticker or ""), ticker or ""),
+            period=period,
+            scope=scope or "consolidated",
+            unit=_text(item, "unit"),
+        )
+
+    for slot in slots.values():
+        if not slot.is_derived:
+            continue
+        unknown = [op for op in slot.operands if op not in slots]
+        if unknown:
+            problems.append(f"{slot.slot_id}: formula uses undeclared ids {unknown}")
+        elif _has_cycle(slot.slot_id, slots):
+            problems.append(f"{slot.slot_id}: formula refers back to itself")
+        else:
+            probe = {op: float(index + 2) for index, op in enumerate(slot.operands)}
+            if evaluate_formula(slot.formula or "", probe) is None:
+                problems.append(f"{slot.slot_id}: formula {slot.formula!r} cannot be evaluated")
+
+    if slots and not any(not slot.is_derived for slot in slots.values()):
+        problems.append("at least one lookup slot is needed")
+
+    answer = _text(payload, "answer") or (list(slots)[-1] if slots else "")
+    if answer not in slots:
+        problems.append(f'"answer" {answer!r} is not a declared slot id')
+
+    if problems:
+        return None, problems
+    return Decomposition(slots=list(slots.values()), answer_slot=answer), []
+
+
+def decompose(
+    llm: LLMClientProtocol,
+    question: str,
+    tickers: list[str],
+    attempts: int = 2,
+) -> tuple[Decomposition | None, int]:
+    """Ask the model for the slots, at most `attempts` times. Returns (result, LLM calls used)."""
+    problems: list[str] | None = None
+    for call in range(1, attempts + 1):
+        payload = llm.generate_json(
+            user_prompt=build_decompose_prompt(question, tickers, problems),
+            system_prompt=DECOMPOSE_SYSTEM,
+        )
+        decomposition, problems = parse_decomposition(payload, tickers)
+        if decomposition is not None:
+            return decomposition, call
+    return None, attempts

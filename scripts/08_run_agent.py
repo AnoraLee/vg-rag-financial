@@ -1,0 +1,186 @@
+"""Run the agent baselines of the proposal: ReAct, or Multi-rollout Voting.
+
+Both use the same slots, the same six actions and the same final check (the six claim
+checks). Budget in LLM calls per question, with the defaults below:
+- react:  1 slot call + up to 18 steps                 = 19
+- voting: 1 slot call + 3 rollouts of up to 6 steps    = 19
+
+The corpus has no publication dates yet, so these runs have no question date and the time
+lock is off. Give the environment a `published` table and pass `tau` to switch it on.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from vg_rag.agent import (
+    AgentConfig,
+    MultiRolloutVotingPipeline,
+    ReActPipeline,
+    RetrieverEnvironment,
+)
+from vg_rag.config import load_config
+from vg_rag.eval import format_summary_markdown, run_evaluation
+from vg_rag.eval.selective import format_selective_table, selective_summary
+from vg_rag.indexing import BGEM3Embedder, QdrantHybridStore
+from vg_rag.ingestion import load_chunks_jsonl, load_eval_samples_jsonl
+from vg_rag.llm import OpenAICompatibleLLMClient
+from vg_rag.retrieval import HybridRetriever
+from vg_rag.schemas import RAGResult, StepTrace
+
+# How each dataset writes numbers, and the scope assumed when a chunk does not state one.
+# FinanceBench is made of US filings (10-K, 10-Q, 8-K), whose statements are consolidated.
+DATASET_SETTINGS = {
+    "financebench": {"number_locale": "en", "default_scope": "consolidated"},
+}
+FALLBACK_SETTINGS = {"number_locale": "vi", "default_scope": None}
+
+
+class KeepGoing:
+    """Keeps a long run alive when one question crashes (for example an LLM timeout).
+
+    The runner saves results only at the end, so one exception would lose every question
+    already done. A crashed question is recorded as an error and reported after the run.
+    """
+
+    def __init__(self, inner: ReActPipeline | MultiRolloutVotingPipeline, mode: str) -> None:
+        self.inner = inner
+        self.mode = mode
+        self.errors: list[tuple[str, str]] = []
+
+    def run(self, question: str, sample_id: str = "", **kwargs) -> RAGResult:
+        try:
+            return self.inner.run(question, sample_id=sample_id, **kwargs)
+        except Exception as error:  # noqa: BLE001
+            self.errors.append((sample_id, repr(error)))
+            trace = StepTrace(step=0, query="error", action_taken=f"error: {error!r}"[:500])
+            return RAGResult(
+                sample_id=sample_id,
+                mode=self.mode,
+                question=question,
+                final_answer="ERROR (this question crashed; see the trace)",
+                steps=[trace],
+            )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run ReAct or Multi-rollout Voting.")
+    parser.add_argument("--mode", choices=["react", "voting"], required=True)
+    parser.add_argument("--dataset", default="financebench")
+    parser.add_argument("--eval-file", default=None)
+    parser.add_argument("--chunks-file", default=None, help="Processed chunks JSONL (company list).")
+    parser.add_argument("--run-name", default=None)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="Action steps per rollout. Default: 18 for react, 6 for voting.",
+    )
+    parser.add_argument("--rollouts", type=int, default=3, help="Rollouts (voting only).")
+    parser.add_argument(
+        "--vote-temperature",
+        type=float,
+        default=0.7,
+        help="Sampling temperature of the rollouts (voting only).",
+    )
+    parser.add_argument("--base-config", default="configs/base.yaml")
+    parser.add_argument("--llm-config", default="configs/llm_ollama.yaml")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    cfg = load_config(base_config_path=args.base_config, llm_config_path=args.llm_config)
+    eval_path = (
+        Path(args.eval_file)
+        if args.eval_file
+        else Path(cfg.paths.eval_data) / f"{args.dataset}_eval.jsonl"
+    )
+    samples = load_eval_samples_jsonl(eval_path)
+    if args.limit is not None:
+        samples = samples[: args.limit]
+
+    chunks_path = (
+        Path(args.chunks_file)
+        if args.chunks_file
+        else Path(cfg.paths.processed_data) / f"{args.dataset}_chunks.jsonl"
+    )
+    catalogue = sorted(
+        {chunk.metadata.company for chunk in load_chunks_jsonl(chunks_path) if chunk.metadata.company}
+    )
+    settings = DATASET_SETTINGS.get(args.dataset, FALLBACK_SETTINGS)
+    max_steps = args.max_steps or (18 if args.mode == "react" else 6)
+    run_name = args.run_name or f"{args.mode}_{args.dataset}_{cfg.llm.provider}"
+    print(
+        f"[08] {args.mode}: {len(samples)} questions, {len(catalogue)} companies, "
+        f"k={cfg.retrieval.top_k}, max_steps={max_steps}, time lock off"
+    )
+
+    embedder = BGEM3Embedder(
+        model_name=cfg.embedder.model_name,
+        device=cfg.embedder.device,
+        batch_size=cfg.embedder.batch_size,
+        max_length=cfg.embedder.max_length,
+        use_fp16=cfg.embedder.use_fp16,
+    )
+    llm = OpenAICompatibleLLMClient(cfg.llm)
+
+    with QdrantHybridStore(path=cfg.paths.qdrant_storage) as store:
+        retriever = HybridRetriever(
+            embedder=embedder,
+            store=store,
+            collection_name=cfg.retrieval.collection_name,
+            top_k=cfg.retrieval.top_k,
+            prefetch_limit=cfg.retrieval.prefetch_limit,
+            use_dense=cfg.retrieval.use_dense,
+            use_sparse=cfg.retrieval.use_sparse,
+            fallback_unfiltered=cfg.retrieval.fallback_unfiltered,
+        )
+
+        def environment_factory(tau):  # one fresh environment per question (and per rollout)
+            return RetrieverEnvironment(
+                retriever,
+                catalogue,
+                tau=tau,
+                top_k=cfg.retrieval.top_k,
+                number_locale=settings["number_locale"],
+                default_scope=settings["default_scope"],
+            )
+
+        react = ReActPipeline(
+            llm=llm,
+            environment_factory=environment_factory,
+            config=AgentConfig(max_steps=max_steps),
+        )
+        pipeline: ReActPipeline | MultiRolloutVotingPipeline = react
+        if args.mode == "voting":
+            pipeline = MultiRolloutVotingPipeline(
+                react, rollouts=args.rollouts, temperature=args.vote_temperature
+            )
+
+        guarded = KeepGoing(pipeline, args.mode)
+        results, summary = run_evaluation(
+            pipeline=guarded,
+            samples=samples,
+            run_name=run_name,
+            outputs_dir=cfg.paths.outputs,
+        )
+
+    calls = [result.num_steps for result in results]
+    print(format_summary_markdown(summary, title=f"{args.mode} run: {run_name}"))
+    print(format_selective_table([(run_name, selective_summary(samples, results))]))
+    if calls:
+        print(f"LLM calls per question: mean {sum(calls) / len(calls):.1f}, max {max(calls)}")
+    if guarded.errors:
+        print(
+            f"WARNING: {len(guarded.errors)} of {len(samples)} questions crashed and are counted "
+            "as refusals above. Do not report this table before rerunning them:"
+        )
+        for sample_id, message in guarded.errors[:20]:
+            print(f"  {sample_id}: {message[:200]}")
+
+
+if __name__ == "__main__":
+    main()

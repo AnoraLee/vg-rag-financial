@@ -38,6 +38,7 @@ class SourcePage(BaseModel):
     published_on: date | None = None
     unit: str | None = None  # unit declared for the page's figures, e.g. "triệu đồng"
     number_locale: Literal["vi", "en"] = "vi"  # "vi": 1.234,5   "en": 1,234.5
+    source_id: str = ""  # id of this page in the underlying index, if it has one
 
 
 class Slot(BaseModel):
@@ -48,6 +49,7 @@ class Slot(BaseModel):
     ticker: str = ""
     period: str | None = None
     scope: str = "consolidated"
+    unit: str | None = None  # unit the question wants the figure in, e.g. "USD millions"
     operands: list[str] = Field(default_factory=list)
     formula: str | None = None
 
@@ -116,6 +118,11 @@ _SCALES: tuple[tuple[str, float], ...] = (
     (r"tỷ|tỉ|billion|\bbn\b", 1e9),
     (r"triệu|million|\bmn\b", 1e6),
     (r"nghìn|ngàn|thousand", 1e3),
+)
+_PAGE_UNIT_RE = re.compile(
+    r"đơn vị(?:\s+tính)?\s*[:：]\s*([^\n]{1,40})"
+    r"|\b(?:in|amounts in|dollars in)\s+(thousands|millions|billions)\b",
+    re.IGNORECASE,
 )
 _YEAR_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _QUARTER_RE = re.compile(r"(?:\bq|quý\s*|quy\s*)([1-4]|iv|iii|ii|i)\b", re.IGNORECASE)
@@ -202,6 +209,17 @@ def unit_scale(unit: str | None) -> tuple[bool, float]:
     return False, 1.0
 
 
+def declared_unit(page: SourcePage | None) -> str | None:
+    """The unit a page states for its figures: its metadata, else a line in its text
+    such as "Đơn vị tính: triệu đồng" or "(in millions)"."""
+    if page is None:
+        return None
+    if page.unit:
+        return page.unit
+    match = _PAGE_UNIT_RE.search(unicodedata.normalize("NFC", page.text))
+    return (match.group(1) or match.group(2)).strip() if match else None
+
+
 def parse_period(label: str | None) -> tuple[int | None, int | None]:
     """Read (year, quarter) from labels such as "2023", "FY2023", "Q2 2024", "quý 2 năm 2024"."""
     if not label:
@@ -211,11 +229,11 @@ def parse_period(label: str | None) -> tuple[int | None, int | None]:
     return (int(year.group(1)) if year else None, _quarter(quarter.group(1)) if quarter else None)
 
 
-def _same_label(a: str | None, b: str | None) -> bool:
+def same_label(a: str | None, b: str | None) -> bool:
     return bool(a and b) and a.strip().casefold() == b.strip().casefold()
 
 
-def _scope_key(scope: str | None) -> str | None:
+def scope_key(scope: str | None) -> str | None:
     if not scope:
         return None
     label = unicodedata.normalize("NFC", scope).lower()
@@ -228,9 +246,16 @@ def _scope_key(scope: str | None) -> str | None:
 # --- the six checks ----------------------------------------------------------------------
 
 
-def check_time(page: SourcePage | None, tau: date) -> bool:
-    """time: the source document was already published on the question date."""
-    return page is not None and page.published_on is not None and page.published_on <= tau
+def check_time(page: SourcePage | None, tau: date | None) -> bool:
+    """time: the source document was already published on the question date.
+
+    With no question date (tau is None) there is no cutoff, so any page in the corpus passes.
+    """
+    if page is None:
+        return False
+    if tau is None:
+        return True
+    return page.published_on is not None and page.published_on <= tau
 
 
 def check_quote(claim: Claim, page: SourcePage | None) -> bool:
@@ -247,18 +272,22 @@ def check_num(claim: Claim, page: SourcePage | None) -> bool:
     Both sides are converted to the base unit before comparing. A number in the quote takes
     the unit written right after it, otherwise the unit declared for the page. A number the
     source writes as negative matches a claim of either sign. A number whose format is
-    ambiguous passes when either reading matches.
+    ambiguous passes when either reading matches. When neither the quote nor the page
+    states a unit, only the digits can be compared.
     """
     locale = page.number_locale if page else "vi"
-    page_unit = page.unit if page else None
+    page_unit = declared_unit(page)
     claim_percent, claim_scale = unit_scale(claim.unit)
 
     for mention in parse_numbers(claim.quote, locale):
-        percent, scale = unit_scale(mention.unit or page_unit)
+        unit = mention.unit or page_unit
+        percent, scale = unit_scale(unit)
         if claim_percent:
             if not percent and mention.unit is not None:
                 continue
             claimed, scale = claim.value, 1.0
+        elif unit is None:
+            claimed = claim.value
         else:
             if percent:
                 continue
@@ -273,7 +302,7 @@ def check_num(claim: Claim, page: SourcePage | None) -> bool:
 
 def check_ent(slot: Slot, page: SourcePage | None) -> bool:
     """ent: the document's ticker is the slot's ticker."""
-    return page is not None and _same_label(page.ticker, slot.ticker)
+    return page is not None and same_label(page.ticker, slot.ticker)
 
 
 def check_per(slot: Slot, page: SourcePage | None) -> bool:
@@ -301,11 +330,13 @@ def check_scope(slot: Slot, page: SourcePage | None) -> bool:
     """scope: the document's scope (consolidated or separate) is the slot's scope."""
     if page is None:
         return False
-    page_scope = _scope_key(page.scope)
-    return page_scope is not None and page_scope == _scope_key(slot.scope)
+    page_scope = scope_key(page.scope)
+    return page_scope is not None and page_scope == scope_key(slot.scope)
 
 
-def verify_claim(claim: Claim, slot: Slot, page: SourcePage | None, tau: date) -> ClaimVerdict:
+def verify_claim(
+    claim: Claim, slot: Slot, page: SourcePage | None, tau: date | None
+) -> ClaimVerdict:
     """Run the six checks. `page` is the cited page, or None when it is not in the corpus."""
     return ClaimVerdict(
         checks={

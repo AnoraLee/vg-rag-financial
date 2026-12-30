@@ -22,6 +22,7 @@ from vg_rag.verifier.claim_checks import (
     check_per,
     check_quote,
     check_time,
+    declared_unit,
     feedback_lines,
     normalize_text,
     number_readings,
@@ -115,6 +116,12 @@ def test_document_without_publication_date_fails_time() -> None:
     assert check_time(undated, TAU) is False
 
 
+def test_without_a_question_date_there_is_no_cutoff() -> None:
+    undated = D1_P12.model_copy(update={"published_on": None})
+    assert check_time(undated, None) is True
+    assert check_time(None, None) is False
+
+
 def test_quote_stitched_from_two_places_is_not_verbatim() -> None:
     stitched = C1.model_copy(update={"quote": "Lợi nhuận sau thuế 500"})
     assert check_quote(stitched, D1_P12) is False
@@ -148,7 +155,7 @@ def test_empty_quote_fails() -> None:
         (680, None, "Lợi nhuận sau thuế 680 500", "tỷ đồng", False),  # claim gives no unit
         (2023, "tỷ", "Lợi nhuận sau thuế 680 500", "tỷ đồng", False),  # number not in the quote
         (19.4, "%", "tăng trưởng 21,0%", None, False),
-        (2024, "tỷ", "Năm 2024 tỷ lệ nợ xấu dưới 1,5%", None, False),  # "tỷ lệ" is not a unit
+        (2024, "tỷ", "Năm 2024 tỷ lệ nợ xấu dưới 1,5%", "triệu đồng", False),  # "tỷ lệ" is no unit
         (11793, "tỷ", "đạt 11,793 tỷ đồng", None, True),  # English-style separator on a vi page
         (1179.3, "tỷ", "đạt 11,793 tỷ đồng", None, False),
     ],
@@ -159,6 +166,26 @@ def test_num_check_on_vietnamese_number_formats(
     claim = Claim(slot_id="s1", value=value, unit=unit, quote=quote, doc_id="d1", page=12)
     page = D1_P12.model_copy(update={"unit": page_unit})
     assert check_num(claim, page) is expected
+
+
+def test_unit_is_read_from_the_page_text_when_metadata_has_none() -> None:
+    no_metadata = D1_P12.model_copy(update={"unit": None})
+    in_trieu = C1.model_copy(update={"value": 680000, "unit": "triệu"})
+
+    assert declared_unit(no_metadata) == "tỷ đồng"
+    assert declared_unit(SourcePage(doc_id="e", page=1, text="(in millions, except per share)")) == "millions"
+    assert check_num(C1, no_metadata) is True
+    assert check_num(in_trieu, no_metadata) is True  # 680 000 triệu is 680 tỷ
+    assert check_num(C1.model_copy(update={"unit": "triệu"}), no_metadata) is False
+
+
+def test_without_any_stated_unit_only_the_digits_are_compared() -> None:
+    bare = SourcePage(doc_id="x", page=1, text="Capital expenditures 1,577", number_locale="en")
+    claim = Claim(slot_id="s1", value=1577, unit="million", quote=bare.text, doc_id="x", page=1)
+
+    assert declared_unit(bare) is None
+    assert check_num(claim, bare) is True
+    assert check_num(claim.model_copy(update={"value": 1578}), bare) is False
 
 
 def test_num_check_on_english_number_format() -> None:
@@ -236,11 +263,11 @@ def test_parent_company_page_fails_scope_and_gets_the_scope_feedback() -> None:
 
 
 def test_claim_citing_a_page_that_is_not_in_the_corpus() -> None:
-    # Without the page there is no declared unit either, so "680" cannot be read as 680 tỷ.
+    # num only compares the claim with its own quote, so it is the one check that still passes.
     verdict = verify_claim(C1, S1, None, TAU)
 
-    assert verdict.failed == ["time", "quote", "num", "ent", "per", "scope"]
-    assert verdict.g == pytest.approx(0.0)
+    assert verdict.failed == ["time", "quote", "ent", "per", "scope"]
+    assert verdict.g == pytest.approx(1 / 6)
 
 
 def test_feedback_lines_follow_the_fixed_order() -> None:
