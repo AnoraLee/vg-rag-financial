@@ -9,15 +9,20 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Protocol
 
 from vg_rag.schemas import DocumentChunk, RetrievalFilter
 from vg_rag.verifier.claim_checks import (
+    Slot,
     SourcePage,
-    same_label,
-    scope_key,
+    check_ent,
+    check_per,
+    check_scope,
     normalize_text,
     parse_period,
+    same_label,
+    scope_key,
 )
 
 if TYPE_CHECKING:
@@ -49,6 +54,25 @@ def matches_filters(
     return True
 
 
+def fits_slot(slot: Slot, page: SourcePage) -> bool:
+    """The three checks that need only metadata: the page's ticker, period and scope fit the slot."""
+    return check_ent(slot, page) and check_per(slot, page) and check_scope(slot, page)
+
+
+def documents_for(slot: Slot, pages: Iterable[SourcePage]) -> list[str]:
+    """Idx(slot): the documents with at least one page that fits the slot.
+
+    A claim can pass only on such a page, so an empty list means the slot cannot be filled
+    from these pages at all. The pages given must already be the ones visible at the
+    question date.
+    """
+    documents: list[str] = []
+    for page in pages:
+        if page.doc_id not in documents and fits_slot(slot, page):
+            documents.append(page.doc_id)
+    return documents
+
+
 class Environment(Protocol):
     """What the agent can do to the corpus."""
 
@@ -65,6 +89,10 @@ class Environment(Protocol):
     ) -> list[SourcePage]: ...
 
     def open(self, doc_id: str, page: int) -> SourcePage | None: ...
+
+    def index(self, slot: Slot) -> list[str] | None:
+        """Documents visible at the question date that can hold the slot; None if unknown."""
+        ...
 
 
 class InMemoryEnvironment:
@@ -105,6 +133,9 @@ class InMemoryEnvironment:
                 return candidate
         return None
 
+    def index(self, slot: Slot) -> list[str] | None:
+        return documents_for(slot, self._pages)
+
 
 def page_from_chunk(
     chunk: DocumentChunk,
@@ -139,7 +170,8 @@ class RetrieverEnvironment:
 
     SEARCH passes its filters to the retriever, which treats them as hints and relaxes
     them when nothing matches. OPEN can only reopen a page that a SEARCH of this episode
-    returned, because the index stores chunks, not whole documents.
+    returned, because the index stores chunks, not whole documents. `index_pages` is the
+    whole corpus as pages; with it the environment can say which documents can hold a slot.
     """
 
     def __init__(
@@ -151,8 +183,10 @@ class RetrieverEnvironment:
         published: dict[str, date] | None = None,
         number_locale: str = "en",
         default_scope: str | None = None,
+        index_pages: list[SourcePage] | None = None,
     ) -> None:
         self.tau = tau
+        self._index_pages = index_pages
         self.top_k = top_k
         self._retriever = retriever
         self._catalogue = sorted(set(catalogue))
@@ -194,3 +228,8 @@ class RetrieverEnvironment:
 
     def open(self, doc_id: str, page: int) -> SourcePage | None:
         return self._seen.get((doc_id, page))
+
+    def index(self, slot: Slot) -> list[str] | None:
+        if self._index_pages is None:
+            return None
+        return documents_for(slot, (page for page in self._index_pages if is_visible(page, self.tau)))

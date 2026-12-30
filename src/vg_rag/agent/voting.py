@@ -15,7 +15,8 @@ from typing import Any
 from vg_rag.eval.metrics import numerical_match
 from vg_rag.schemas import RAGResult, StepTrace
 
-from .react import Decision, ReActPipeline, Rollout, build_result, slots_trace
+from .loop import Decision, Rollout, build_result, refusal_result, slots_trace
+from .react import ReActPipeline
 from .slots import decompose
 
 
@@ -56,9 +57,10 @@ class MultiRolloutVotingPipeline:
         first_env = self.react.environment_factory(tau)
         decomposition, calls = decompose(self.react.llm, question, first_env.tickers())
         if decomposition is None:
-            trace = StepTrace(step=1, query="slots", action_taken="refused: question not understood")
-            refusal = Decision(answered=False, reasons=["question not understood"])
-            return build_result("voting", question, sample_id, refusal, None, [trace], calls, started)
+            refusal = Decision(
+                answered=False, kind="not_understood", reasons=["question not understood"]
+            )
+            return refusal_result("voting", question, sample_id, refusal, [], calls, started)
 
         finished: list[Rollout] = []
         for index in range(self.rollouts):

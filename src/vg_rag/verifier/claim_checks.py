@@ -381,12 +381,20 @@ FEEDBACK: dict[str, tuple[str, str]] = {
 
 
 def feedback_lines(slot: Slot, failed: list[str]) -> list[str]:
-    """One templated sentence per failed check, in the fixed order. No model writes these."""
-    return [
-        f"[{slot.slot_id}] {FEEDBACK[name][0]} Next: {FEEDBACK[name][1]}"
-        for name in CHECK_ORDER
-        if name in failed
-    ]
+    """One templated sentence per failed check, in the fixed order. No model writes these.
+
+    For the three metadata checks the sentence also names what the slot needs, so that the
+    agent knows which filter value to search with.
+    """
+    needed = {"ent": slot.ticker, "per": slot.period, "scope": slot.scope}
+    lines: list[str] = []
+    for name in CHECK_ORDER:
+        if name not in failed:
+            continue
+        problem, hint = FEEDBACK[name]
+        detail = f" The slot needs: {needed[name]}." if needed.get(name) else ""
+        lines.append(f"[{slot.slot_id}] {problem}{detail} Next: {hint}")
+    return lines
 
 
 # --- the step signal: slot progress, Phi and the open failures ---------------------------

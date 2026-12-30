@@ -1,4 +1,4 @@
-"""Tests for the agent: time-locked environment, slots, the ReAct loop and the vote.
+"""Tests for the agent: time-locked environment, slots, ReAct, the vote and VG-RAG.
 
 They use the proposal's made-up company ABC and a scripted LLM, so no model is called.
 d1: consolidated report 2023 (published 10/03/2024): 680 for 2023, 500 for 2022.
@@ -19,15 +19,17 @@ from vg_rag.agent import (
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
+    VerifierGuidedPipeline,
     decompose,
     evaluate_formula,
     page_from_chunk,
     parse_decomposition,
+    vg_rag_config,
     vote,
 )
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
-from vg_rag.verifier.claim_checks import SourcePage
+from vg_rag.verifier.claim_checks import Slot, SourcePage
 
 TAU = date(2024, 3, 15)
 TABLE = "Đơn vị tính: tỷ đồng\nChỉ tiêu Năm 2023 Năm 2022\nLợi nhuận sau thuế {a} {b}\n"
@@ -286,7 +288,7 @@ def test_react_is_not_told_the_verdict_and_is_refused_at_the_final_check() -> No
     assert result.final_numeric is None
     assert result.final_answer == REFUSED_TEXT
     assert result.cited_chunk_ids == []
-    assert result.steps[-1].action_taken == "refused: s1: failed scope"
+    assert result.steps[-1].action_taken == "refused (weak): s1: failed scope"
     assert "-> recorded" in llm.prompts[3] and "scope" not in llm.prompts[3].split("Steps so far:")[1].split("On screen:")[0]
 
 
@@ -298,7 +300,9 @@ def test_react_before_the_publication_date_finds_nothing_and_refuses() -> None:
     assert result.verified is False
     assert result.retrieved_chunk_ids == []
     assert result.steps[1].action_taken.endswith("-> no pages")
-    assert result.steps[-1].action_taken.startswith("refused: the agent refused: no report yet")
+    assert result.steps[-1].action_taken == (
+        "refused (agent): no report yet; s1: no claim was proposed"
+    )
 
 
 def test_react_cannot_cite_the_later_correction() -> None:
@@ -308,7 +312,7 @@ def test_react_cannot_cite_the_later_correction() -> None:
     result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4", tau=TAU)
 
     assert result.verified is False
-    assert result.steps[-1].action_taken == "refused: s1: failed num"
+    assert result.steps[-1].action_taken == "refused (weak): s1: failed num"
 
 
 def test_a_bare_number_is_accepted_as_a_page_ref() -> None:
@@ -327,7 +331,7 @@ def test_react_stops_at_the_step_budget() -> None:
 
     assert result.num_steps == 5  # 1 slot call + 4 action steps
     assert result.verified is False
-    assert result.steps[-1].action_taken == "refused: s1: no claim was proposed"
+    assert result.steps[-1].action_taken == "refused (weak): s1: no claim was proposed"
     assert "This is the last step" in llm.prompts[-1]
     assert "This is the last step" not in llm.prompts[-2]
 
@@ -376,7 +380,7 @@ def test_react_refuses_a_question_it_cannot_turn_into_slots() -> None:
 
     assert result.verified is False
     assert result.num_steps == 2
-    assert result.steps[0].action_taken == "refused: question not understood"
+    assert result.steps[0].action_taken == "refused (not_understood): question not understood"
 
 
 @pytest.mark.parametrize(
@@ -440,3 +444,248 @@ def test_voting_refuses_when_no_rollout_answers() -> None:
     assert result.verified is False
     assert result.final_numeric is None
     assert result.steps[-1].action_taken == "VOTE: 0 of 2 rollouts answered -> refuse"
+
+
+# --- VG-RAG ------------------------------------------------------------------------------
+
+QUESTION = "Lợi nhuận sau thuế 2023 của ABC tăng bao nhiêu phần trăm?"
+QUOTE_D2 = "Lợi nhuận sau thuế 420 310"
+SEARCH_CONSOLIDATED = {"action": "SEARCH", "query": "lợi nhuận sau thuế", "scope": "hợp nhất"}
+BEFORE_PUBLICATION = date(2024, 3, 1)
+
+
+def guided(
+    replies: list[dict[str, Any]], max_steps: int = 6, candidates: int = 3, **switches: Any
+) -> tuple[VerifierGuidedPipeline, ScriptedLLM]:
+    llm = ScriptedLLM(replies)
+    pipeline = VerifierGuidedPipeline(
+        llm=llm,
+        environment_factory=lambda tau: InMemoryEnvironment(PAGES, tau=tau),
+        config=vg_rag_config(max_steps=max_steps, candidates=candidates, **switches),
+    )
+    return pipeline, llm
+
+
+def test_index_lists_the_documents_that_can_hold_a_slot() -> None:
+    env = InMemoryEnvironment(PAGES, tau=TAU)
+    slot = Slot(slot_id="a", metric="lợi nhuận sau thuế", ticker="ABC", period="2023")
+
+    assert env.index(slot) == ["d1"]
+    # The 2023 report also prints the 2022 column, so it can hold the 2022 figure.
+    assert env.index(slot.model_copy(update={"period": "2022"})) == ["d1"]
+    assert env.index(slot.model_copy(update={"scope": "separate"})) == ["d2"]
+    assert env.index(slot.model_copy(update={"ticker": "XYZ"})) == []
+    assert env.index(slot.model_copy(update={"period": "2019"})) == []
+    assert InMemoryEnvironment(PAGES, tau=BEFORE_PUBLICATION).index(slot) == []
+    assert InMemoryEnvironment(PAGES, tau=None).index(slot) == ["d1", "d3"]
+
+
+def test_retriever_environment_has_an_index_only_when_given_the_corpus_pages() -> None:
+    retriever = _FakeRetriever([])
+    slot = Slot(slot_id="a", metric="capital expenditures", ticker="3M", period="FY2018")
+    pages = [page_from_chunk(_chunk("old__c0", "old"), default_scope="consolidated")]
+
+    assert RetrieverEnvironment(retriever, ["3M"]).index(slot) is None
+    env = RetrieverEnvironment(retriever, ["3M"], index_pages=pages)
+    assert env.index(slot) == ["old__c0"]
+    assert env.index(slot.model_copy(update={"period": "FY2021"})) == []
+    # With a question date, a page without a publication date is locked out of the index too.
+    assert RetrieverEnvironment(retriever, ["3M"], tau=TAU, index_pages=pages).index(slot) == []
+
+
+def test_vg_rag_carries_out_the_candidate_with_the_highest_phi() -> None:
+    pipeline, llm = guided(
+        [
+            SLOTS_GROWTH,
+            SEARCH, SEARCH, SEARCH,
+            propose("s1", 420, "P2", QUOTE_D2), propose("s1", 680, "P1"), SEARCH,
+            propose("s2", 310, "P2", QUOTE_D2), SEARCH, propose("s2", 500, "P1"),
+        ]
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "g1", tau=TAU)
+
+    assert result.mode == "verifier_guided"
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(36.0)
+    assert result.cited_chunk_ids == ["chunk-d1"]
+    assert result.num_steps == 10  # 1 slot call + 3 steps x 3 candidates
+    assert llm.temperatures == [None] + [0.7] * 9
+    assert [step.action_taken for step in result.steps][1:] == [
+        'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00 | candidate 1 of 3',
+        "PROPOSE s1 = 680 tỷ (P1) -> passed all checks | phi 0.00 -> 0.33 | candidate 2 of 3",
+        "PROPOSE s2 = 500 tỷ (P1) -> passed all checks | phi 0.33 -> 1.00 | candidate 3 of 3",
+        "answered",
+    ]
+
+
+def test_vg_rag_feedback_names_the_failed_check_and_the_agent_repairs_it() -> None:
+    # The proposal's situation A: the first search leads the agent to the parent-company report.
+    pipeline, llm = guided(
+        [
+            SLOTS_GROWTH,
+            SEARCH,
+            propose("s1", 420, "P2", QUOTE_D2),
+            propose("s2", 310, "P2", QUOTE_D2),
+            SEARCH_CONSOLIDATED,
+            propose("s1", 680, "P1"),
+            propose("s2", 500, "P1"),
+        ],
+        candidates=1,
+    )
+
+    result = pipeline.run(QUESTION, "g2", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(36.0)
+    assert result.num_steps == 7
+    assert llm.temperatures == [None] * 7  # one candidate per step: no sampling
+    assert [step.action_taken for step in result.steps][1:] == [
+        'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00',
+        "PROPOSE s1 = 420 tỷ (P2) -> failed scope | phi 0.00 -> 0.28",
+        "PROPOSE s2 = 310 tỷ (P2) -> failed scope | phi 0.28 -> 0.83",  # 5/6, as in the proposal
+        'SEARCH "lợi nhuận sau thuế" -> P1 | phi 0.83 -> 0.83',
+        "PROPOSE s1 = 680 tỷ (P1) -> passed all checks | phi 0.83 -> 0.89",
+        "PROPOSE s2 = 500 tỷ (P1) -> passed all checks | phi 0.89 -> 1.00",
+        "answered",
+    ]
+
+    after_search = llm.prompts[2]
+    assert "[P1 | ABC | 2023 | hợp nhất | unit: tỷ đồng | fits: s1, s2]" in after_search
+    assert "[P2 | ABC | 2023 | công ty mẹ | unit: tỷ đồng | fits no open slot]" in after_search
+    assert "Verifier feedback" not in after_search
+    assert "there is no ANSWER action here" in after_search
+
+    after_failures = llm.prompts[4]
+    assert "| consolidated | wanted unit: tỷ đồng -> not verified yet: the best claim failed scope" in after_failures
+    assert (
+        "[s1] The page belongs to a report of a different scope than the slot needs. "
+        "The slot needs: consolidated. Next: SEARCH with the scope filter."
+    ) in after_failures
+
+    after_repair = llm.prompts[6]
+    assert "-> verified: 680 tỷ" in after_repair
+    feedback = after_repair.split("Verifier feedback")[1].split("On screen:")[0]
+    assert "[s2]" in feedback and "[s1]" not in feedback
+
+
+def test_vg_rag_refuses_at_once_when_no_document_is_published_yet() -> None:
+    # The proposal's situation B: asked before any 2023 report is out.
+    pipeline, llm = guided([SLOTS_GROWTH])
+
+    result = pipeline.run(QUESTION, "g3", tau=BEFORE_PUBLICATION)
+
+    assert result.verified is False
+    assert result.num_steps == 1
+    assert len(llm.prompts) == 1  # the slot call only: no step was spent
+    assert result.steps[-1].action_taken == (
+        "refused (strong): s1: no document for this slot is available at the question date; "
+        "s2: no document for this slot is available at the question date"
+    )
+
+
+def test_without_strong_refusal_the_budget_is_spent_before_a_weak_refusal() -> None:
+    pipeline, _ = guided([SLOTS_ONE], max_steps=2, candidates=2, strong_refusal=False)
+
+    result = pipeline.run(QUESTION, "g4", tau=BEFORE_PUBLICATION)
+
+    assert result.num_steps == 5  # 1 slot call + 2 steps x 2 candidates
+    assert result.steps[-1].action_taken == "refused (weak): s1: no claim was proposed"
+
+
+def test_vg_rag_does_not_accept_answer_before_phi_is_one() -> None:
+    pipeline, _ = guided(
+        [SLOTS_ONE, {"action": "ANSWER"}, SEARCH, propose("s1", 680, "P1")], candidates=1
+    )
+
+    result = pipeline.run(QUESTION, "g5", tau=TAU)
+
+    assert result.steps[1].action_taken == (
+        "ANSWER not accepted: not every slot is verified yet | phi 0.00 -> 0.00"
+    )
+    assert result.verified is True
+    assert result.num_steps == 4  # the system answered by itself right after the passing claim
+
+
+def test_a_reply_that_cannot_be_carried_out_is_not_a_candidate() -> None:
+    pipeline, _ = guided(
+        [
+            SLOTS_ONE,
+            {"action": "DANCE"}, {"action": "ANSWER"}, SEARCH,
+            {"action": "OPEN", "page": "P2"}, {"action": "OPEN", "page": "P1"}, SEARCH,
+            {"action": "DANCE"}, {"action": "DANCE"}, {"action": "OPEN", "page": "P9"},
+        ],
+        max_steps=3,
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "g6", tau=TAU)
+
+    assert [step.action_taken for step in result.steps][1:] == [
+        'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00 | candidate 3 of 3',
+        "OPEN P2 | phi 0.00 -> 0.00 | candidate 1 of 3",  # a tie: the first candidate wins
+        "invalid action 'DANCE': ignored | phi 0.00 -> 0.00 | candidate 1 of 3",
+        "refused (weak): s1: no claim was proposed",
+    ]
+
+
+def test_a_verified_slot_keeps_its_claim() -> None:
+    pipeline, llm = guided(
+        [
+            SLOTS_GROWTH,
+            SEARCH,
+            propose("s1", 680, "P1"),
+            propose("s1", 420, "P2", QUOTE_D2),
+            propose("s2", 500, "P1"),
+        ],
+        candidates=1,
+    )
+
+    result = pipeline.run(QUESTION, "g7", tau=TAU)
+
+    assert result.steps[3].action_taken == "PROPOSE s1 = 420 tỷ (P2) -> failed scope | phi 0.33 -> 0.33"
+    assert "-> verified: 680 tỷ" in llm.prompts[4]
+    assert result.final_numeric == pytest.approx(36.0)
+
+
+def test_switching_feedback_off_leaves_selection_only() -> None:
+    pipeline, llm = guided(
+        [SLOTS_ONE, SEARCH, SEARCH, propose("s1", 420, "P2", QUOTE_D2), propose("s1", 680, "P1")],
+        max_steps=2,
+        candidates=2,
+        feedback=False,
+        tag_pages=False,
+    )
+
+    result = pipeline.run(QUESTION, "g8", tau=TAU)
+
+    assert result.verified is True
+    assert result.steps[2].action_taken == (
+        "PROPOSE s1 = 680 tỷ (P1) -> recorded | phi 0.00 -> 1.00 | candidate 2 of 2"
+    )
+    assert all("Verifier feedback" not in prompt for prompt in llm.prompts)
+    assert all("fits" not in prompt for prompt in llm.prompts)
+
+
+def test_the_agent_may_still_refuse_under_vg_rag() -> None:
+    pipeline, _ = guided(
+        [SLOTS_ONE, SEARCH, {"action": "REFUSE", "reason": "not found"}], candidates=1
+    )
+
+    result = pipeline.run(QUESTION, "g9", tau=TAU)
+
+    assert result.verified is False
+    assert result.steps[-1].action_taken == "refused (agent): not found; s1: no claim was proposed"
+
+
+def test_react_and_vg_rag_accept_a_claim_under_the_same_rule() -> None:
+    # The same actions end the same way: guidance changes the path, not what counts as verified.
+    script = [SLOTS_ONE, SEARCH, propose("s1", 420, "P2", QUOTE_D2), {"action": "ANSWER"}]
+    plain, _ = react(list(script), max_steps=3)
+    with_guidance, _ = guided(list(script), max_steps=3, candidates=1)
+
+    assert plain.run(QUESTION, "g10", tau=TAU).steps[-1].action_taken == (
+        "refused (weak): s1: failed scope"
+    )
+    assert with_guidance.run(QUESTION, "g10", tau=TAU).steps[-1].action_taken == (
+        "refused (weak): s1: failed scope"
+    )

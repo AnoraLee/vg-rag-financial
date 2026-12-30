@@ -4,15 +4,20 @@ from .environment import (
     Environment,
     InMemoryEnvironment,
     RetrieverEnvironment,
+    documents_for,
+    fits_slot,
     is_visible,
     page_from_chunk,
 )
-from .react import AgentConfig, Decision, ReActPipeline, decide
+from .guided import VerifierGuidedPipeline, vg_rag_config
+from .loop import AgentConfig, AgentPipeline, Decision, decide
+from .react import ReActPipeline
 from .slots import Decomposition, decompose, evaluate_formula, parse_decomposition
 from .voting import MultiRolloutVotingPipeline, vote
 
 __all__ = [
     "AgentConfig",
+    "AgentPipeline",
     "Decision",
     "Decomposition",
     "Environment",
@@ -20,11 +25,15 @@ __all__ = [
     "MultiRolloutVotingPipeline",
     "ReActPipeline",
     "RetrieverEnvironment",
+    "VerifierGuidedPipeline",
     "decide",
     "decompose",
+    "documents_for",
     "evaluate_formula",
+    "fits_slot",
     "is_visible",
     "page_from_chunk",
     "parse_decomposition",
+    "vg_rag_config",
     "vote",
 ]

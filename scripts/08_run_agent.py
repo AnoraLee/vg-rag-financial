@@ -1,9 +1,13 @@
-"""Run the agent baselines of the proposal: ReAct, or Multi-rollout Voting.
+"""Run the agent methods of the proposal: ReAct, Multi-rollout Voting, or VG-RAG.
 
-Both use the same slots, the same six actions and the same final check (the six claim
+All three use the same slots, the same six actions and the same final check (the six claim
 checks). Budget in LLM calls per question, with the defaults below:
-- react:  1 slot call + up to 18 steps                 = 19
-- voting: 1 slot call + 3 rollouts of up to 6 steps    = 19
+- react:  1 slot call + up to 18 steps of 1 candidate    = 19
+- voting: 1 slot call + 3 rollouts of up to 6 steps      = 19
+- vg_rag: 1 slot call + up to 6 steps of 3 candidates    = 19
+
+VG-RAG runs the checks after every PROPOSE and uses the result as feedback, to choose among
+the candidates, and to stop. Each of these can be switched off for an ablation.
 
 The corpus has no publication dates yet, so these runs have no question date and the time
 lock is off. Give the environment a `published` table and pass `tau` to switch it on.
@@ -12,6 +16,7 @@ lock is off. Give the environment a `published` table and pass `tau` to switch i
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from pathlib import Path
 
 from vg_rag.agent import (
@@ -19,6 +24,9 @@ from vg_rag.agent import (
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
+    VerifierGuidedPipeline,
+    page_from_chunk,
+    vg_rag_config,
 )
 from vg_rag.config import load_config
 from vg_rag.eval import format_summary_markdown, run_evaluation
@@ -36,6 +44,7 @@ DATASET_SETTINGS = {
     "financebench": {"number_locale": "en", "default_scope": "consolidated"},
 }
 FALLBACK_SETTINGS = {"number_locale": "vi", "default_scope": None}
+DEFAULT_STEPS = {"react": 18, "voting": 6, "vg_rag": 6}
 
 
 class KeepGoing:
@@ -45,7 +54,7 @@ class KeepGoing:
     already done. A crashed question is recorded as an error and reported after the run.
     """
 
-    def __init__(self, inner: ReActPipeline | MultiRolloutVotingPipeline, mode: str) -> None:
+    def __init__(self, inner, mode: str) -> None:
         self.inner = inner
         self.mode = mode
         self.errors: list[tuple[str, str]] = []
@@ -65,9 +74,19 @@ class KeepGoing:
             )
 
 
+def refusal_kinds(results: list[RAGResult]) -> Counter[str]:
+    """How the refused questions ended: strong, weak, agent or not_understood."""
+    kinds: Counter[str] = Counter()
+    for result in results:
+        ends = [step.action_taken for step in result.steps if step.action_taken.startswith("refused (")]
+        if ends and not result.verified:
+            kinds[ends[-1][len("refused (") : ends[-1].index(")")]] += 1
+    return kinds
+
+
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run ReAct or Multi-rollout Voting.")
-    parser.add_argument("--mode", choices=["react", "voting"], required=True)
+    parser = argparse.ArgumentParser(description="Run ReAct, Multi-rollout Voting or VG-RAG.")
+    parser.add_argument("--mode", choices=["react", "voting", "vg_rag"], required=True)
     parser.add_argument("--dataset", default="financebench")
     parser.add_argument("--eval-file", default=None)
     parser.add_argument("--chunks-file", default=None, help="Processed chunks JSONL (company list).")
@@ -82,7 +101,7 @@ def parse_args() -> argparse.Namespace:
         "--max-steps",
         type=int,
         default=None,
-        help="Action steps per rollout. Default: 18 for react, 6 for voting.",
+        help="Action steps per rollout. Default: 18 for react, 6 for voting and vg_rag.",
     )
     parser.add_argument("--rollouts", type=int, default=3, help="Rollouts (voting only).")
     parser.add_argument(
@@ -90,6 +109,20 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.7,
         help="Sampling temperature of the rollouts (voting only).",
+    )
+    parser.add_argument("--candidates", type=int, default=3, help="Candidates per step (vg_rag only).")
+    parser.add_argument(
+        "--candidate-temperature",
+        type=float,
+        default=0.7,
+        help="Sampling temperature when there is more than one candidate (vg_rag only).",
+    )
+    parser.add_argument("--no-feedback", action="store_true", help="vg_rag ablation: no reason feedback.")
+    parser.add_argument("--no-page-tags", action="store_true", help="vg_rag ablation: no page labels.")
+    parser.add_argument(
+        "--no-strong-refusal",
+        action="store_true",
+        help="vg_rag ablation: do not refuse from the index before searching.",
     )
     parser.add_argument("--base-config", default="configs/base.yaml")
     parser.add_argument("--llm-config", default="configs/llm_ollama.yaml")
@@ -119,15 +152,23 @@ def main() -> None:
         if args.chunks_file
         else Path(cfg.paths.processed_data) / f"{args.dataset}_chunks.jsonl"
     )
-    catalogue = sorted(
-        {chunk.metadata.company for chunk in load_chunks_jsonl(chunks_path) if chunk.metadata.company}
-    )
+    chunks = load_chunks_jsonl(chunks_path)
+    catalogue = sorted({chunk.metadata.company for chunk in chunks if chunk.metadata.company})
     settings = DATASET_SETTINGS.get(args.dataset, FALLBACK_SETTINGS)
-    max_steps = args.max_steps or (18 if args.mode == "react" else 6)
+    # The whole corpus as pages: the index VG-RAG asks "can any document hold this slot?".
+    index_pages = [
+        page_from_chunk(
+            chunk,
+            number_locale=settings["number_locale"],
+            default_scope=settings["default_scope"],
+        )
+        for chunk in chunks
+    ]
+    max_steps = args.max_steps or DEFAULT_STEPS[args.mode]
     run_name = args.run_name or f"{args.mode}_{args.dataset}_{cfg.llm.provider}"
     print(
         f"[08] {args.mode}: {len(samples)} questions, {len(catalogue)} companies, "
-        f"k={cfg.retrieval.top_k}, max_steps={max_steps}, time lock off"
+        f"{len(index_pages)} pages, k={cfg.retrieval.top_k}, max_steps={max_steps}, time lock off"
     )
 
     embedder = BGEM3Embedder(
@@ -159,18 +200,32 @@ def main() -> None:
                 top_k=cfg.retrieval.top_k,
                 number_locale=settings["number_locale"],
                 default_scope=settings["default_scope"],
+                index_pages=index_pages,
             )
 
-        react = ReActPipeline(
-            llm=llm,
-            environment_factory=environment_factory,
-            config=AgentConfig(max_steps=max_steps),
-        )
-        pipeline: ReActPipeline | MultiRolloutVotingPipeline = react
-        if args.mode == "voting":
-            pipeline = MultiRolloutVotingPipeline(
-                react, rollouts=args.rollouts, temperature=args.vote_temperature
+        if args.mode == "vg_rag":
+            pipeline = VerifierGuidedPipeline(
+                llm=llm,
+                environment_factory=environment_factory,
+                config=vg_rag_config(
+                    max_steps=max_steps,
+                    candidates=args.candidates,
+                    candidate_temperature=args.candidate_temperature,
+                    feedback=not args.no_feedback,
+                    tag_pages=not args.no_page_tags,
+                    strong_refusal=not args.no_strong_refusal,
+                ),
             )
+        else:
+            pipeline = ReActPipeline(
+                llm=llm,
+                environment_factory=environment_factory,
+                config=AgentConfig(max_steps=max_steps),
+            )
+            if args.mode == "voting":
+                pipeline = MultiRolloutVotingPipeline(
+                    pipeline, rollouts=args.rollouts, temperature=args.vote_temperature
+                )
 
         guarded = KeepGoing(pipeline, args.mode)
         results, summary = run_evaluation(
@@ -185,6 +240,9 @@ def main() -> None:
     print(format_selective_table([(run_name, selective_summary(samples, results))]))
     if calls:
         print(f"LLM calls per question: mean {sum(calls) / len(calls):.1f}, max {max(calls)}")
+    kinds = refusal_kinds(results)
+    if kinds:
+        print("Refusals by kind: " + ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items())))
     if guarded.errors:
         print(
             f"WARNING: {len(guarded.errors)} of {len(samples)} questions crashed and are counted "
