@@ -275,24 +275,29 @@ def _segments(text: str) -> list[str]:
     return segments
 
 
-def _loose_match(quote: str, page_text: str) -> bool:
-    """True when the quote's letters and numbers stand on the page in the same order.
+_ROW_SKIP = 8  # how many other figures of a row a quote may leave out before its own figure
 
-    A number must equal a whole number of the page, so "6,525" does not match "16,525". Words
-    are compared with the spaces taken out, because some PDF text has lost them
-    ("Netcashprovidedbyoperatingactivities"). The quote may begin and end inside a run of
-    words, but it cannot skip a word or a number that stands between its two ends.
-    """
-    wanted, found = _segments(quote), _segments(page_text)
-    if not wanted:
-        return False
+
+def _match_from(wanted: list[str], found: list[str], start: int) -> bool:
+    """True when the quote's segments can be read off the page beginning at `found[start]`."""
     last = len(wanted) - 1
-    for start in range(len(found) - last):
-        for offset, want in enumerate(wanted):
-            have = found[start + offset]
-            if want[0].isdigit():
-                same = have == want
-            elif last == 0:
+    at = start
+    for offset, want in enumerate(wanted):
+        if want[0].isdigit():
+            # A figure must equal a whole figure of the page. After the quote's first segment
+            # it may come later in the same row: other figures may stand before it, words not.
+            skipped = 0
+            while at < len(found) and found[at] != want:
+                if offset == 0 or not found[at][0].isdigit() or skipped == _ROW_SKIP:
+                    return False
+                at, skipped = at + 1, skipped + 1
+            if at == len(found):
+                return False
+        else:
+            if at == len(found):
+                return False
+            have = found[at]
+            if last == 0:
                 same = want in have
             elif offset == 0:
                 same = have.endswith(want)
@@ -301,10 +306,26 @@ def _loose_match(quote: str, page_text: str) -> bool:
             else:
                 same = have == want
             if not same:
-                break
-        else:
-            return True
-    return False
+                return False
+        at += 1
+    return True
+
+
+def _loose_match(quote: str, page_text: str) -> bool:
+    """True when the quote's letters and numbers stand on the page in the same order.
+
+    A number must equal a whole number of the page, so "6,525" does not match "16,525". Words
+    are compared with the spaces taken out, because some PDF text has lost them
+    ("Netcashprovidedbyoperatingactivities"). The quote may begin and end inside a run of
+    words, and it cannot skip a word. It may skip figures of the same row: a table row prints
+    one label and then one figure per year, so "Net income $11,588" matches the row
+    "Net income $3,033 $10,073 $11,588". The figures of the next row cannot be reached,
+    because that row's label stands in between.
+    """
+    wanted, found = _segments(quote), _segments(page_text)
+    if not wanted:
+        return False
+    return any(_match_from(wanted, found, start) for start in range(len(found)))
 
 
 def quote_on_page(quote: str, page_text: str) -> bool:

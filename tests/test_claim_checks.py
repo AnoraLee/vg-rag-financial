@@ -305,6 +305,7 @@ BALANCE_SHEET = (
     "Total current assets\n16,525\n15,134\nProperty, plant and equipment, net\n4,744\n"
 )
 CASH_FLOW = "(47,478)\n(27,624)\nNetcashprovidedbyoperatingactivities\n381,603\n465,699\n"
+INCOME = "net of tax\n(4)\n9\n(14)\nNet income\n$3,033 $10,073 $11,588\nBasic earnings per share\n"
 
 
 def test_exact_quote_check_rejects_a_quote_with_an_added_dollar_sign(
@@ -315,6 +316,8 @@ def test_exact_quote_check_rejects_a_quote_with_an_added_dollar_sign(
     assert quote_on_page("Total current assets 16,525", BALANCE_SHEET) is True
     assert quote_on_page("Total current assets $16,525", BALANCE_SHEET) is False
     assert quote_on_page("Net cash provided by operating activities 381,603", CASH_FLOW) is False
+    assert quote_on_page("Net income $11,588", INCOME) is False
+    assert quote_on_page("Net income $3,033 $10,073 $11,588", INCOME) is True
 
 
 def test_loose_quote_check_ignores_spaces_and_symbols_but_no_letter_or_digit(
@@ -328,8 +331,16 @@ def test_loose_quote_check_ignores_spaces_and_symbols_but_no_letter_or_digit(
 
     assert quote_on_page("Total current assets $16,526", BALANCE_SHEET) is False  # other number
     assert quote_on_page("Total current assets 6,525", BALANCE_SHEET) is False  # part of a number
+    # A row prints one figure per year: the quote may leave out the years it does not need.
+    assert quote_on_page("Net income $11,588", INCOME) is True
+    assert quote_on_page("Net income 3,033 11,588", INCOME) is True
+    assert quote_on_page("Total current assets 15,134", BALANCE_SHEET) is True
+
     assert quote_on_page("Total assets 16,525", BALANCE_SHEET) is False  # a word left out
-    assert quote_on_page("Total current assets 15,134", BALANCE_SHEET) is False  # a number skipped
+    assert quote_on_page("Total current assets 4,744", BALANCE_SHEET) is False  # the next row's figure
+    assert quote_on_page("Total current assets 1,130", BALANCE_SHEET) is False  # the row before
+    assert quote_on_page("Net income 11,588 3,033", INCOME) is False  # figures out of order
+    assert quote_on_page("net of tax 11,588", INCOME) is False  # a label stands in between
     assert quote_on_page("Total current liabilities 16,525", BALANCE_SHEET) is False
     assert quote_on_page(" $ ", BALANCE_SHEET) is False  # nothing left to compare
 
