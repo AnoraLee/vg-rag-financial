@@ -76,23 +76,37 @@ def run_evaluation(
     run_name: str,
     outputs_dir: str | Path = "outputs",
     show_progress: bool = True,
+    resume: bool = True,
 ) -> tuple[list[RAGResult], dict[str, Any]]:
-    """Run a pipeline across evaluation samples and persist traces and reports."""
-    iterator = tqdm(samples, desc=f"Evaluating {run_name}") if show_progress else samples
-    results: list[RAGResult] = []
-    for sample in iterator:
-        kwargs: dict[str, Any] = {}
-        if hasattr(pipeline, "verifier"):
-            kwargs["known_company"] = sample.company
-        res = pipeline.run(question=sample.question, sample_id=sample.sample_id, **kwargs)
-        results.append(res)
-
+    """Run a pipeline across evaluation samples with incremental JSONL checkpointing & resume."""
     out_root = Path(outputs_dir)
     trace_path = out_root / "runs" / f"{run_name}.jsonl"
     report_json_path = out_root / "reports" / f"{run_name}.json"
     report_md_path = out_root / "reports" / f"{run_name}.md"
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
 
-    save_results_jsonl(results, trace_path)
+    completed_by_id: dict[str, RAGResult] = {}
+    if resume and trace_path.exists():
+        for prev in load_results_jsonl(trace_path):
+            if prev.sample_id:
+                completed_by_id[prev.sample_id] = prev
+
+    iterator = tqdm(samples, desc=f"Evaluating {run_name}") if show_progress else samples
+    results: list[RAGResult] = []
+    mode = "a" if (resume and trace_path.exists() and completed_by_id) else "w"
+    with trace_path.open(mode, encoding="utf-8") as fh:
+        for sample in iterator:
+            if sample.sample_id in completed_by_id:
+                results.append(completed_by_id[sample.sample_id])
+                continue
+            kwargs: dict[str, Any] = {}
+            if hasattr(pipeline, "verifier"):
+                kwargs["known_company"] = sample.company
+            res = pipeline.run(question=sample.question, sample_id=sample.sample_id, **kwargs)
+            fh.write(res.model_dump_json() + "\n")
+            fh.flush()
+            results.append(res)
+
     summary = summarize_results(samples, results)
 
     report_json_path.parent.mkdir(parents=True, exist_ok=True)
