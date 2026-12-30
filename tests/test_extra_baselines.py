@@ -301,7 +301,7 @@ def test_trace_view_puts_one_question_on_one_line() -> None:
     assert question_line(_samples()[0], answered) == (
         "n1 C | gold 100 | ans 100.0 | calls 13 | phi 1.00 | S P- ? P+ A"
     )
-    assert step_lines(answered, limit=12)[1] == "1. SEARCH \"3M ca"
+    assert step_lines(answered, limit=12)[1] == '1. SEARCH "3M c'
 
     refused_steps = [
         StepTrace(step=1, query="", action_taken="PASS 1 | no claim was written | phi 0.00"),
