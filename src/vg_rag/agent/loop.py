@@ -559,6 +559,14 @@ def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> C
         page = episode.env.open(known.doc_id, known.page) if known else None
         if page is None:
             return Candidate(name, problem=f"OPEN {payload.get('page')!r}: no such page")
+        on_screen = [(shown.doc_id, shown.page) for shown in episode.view]
+        if episode.view_is_full_page and on_screen == [(page.doc_id, page.page)]:
+            # Opening the page that is already open changes nothing, like a repeated search.
+            problem = (
+                f"OPEN {episode.ref(page)}: this page is already open in full. Not carried out: "
+                "PROPOSE from it or OPEN another page"
+            )
+            return Candidate(name, problem=problem)
         return Candidate(name, page=page)
 
     if name == "PROPOSE":

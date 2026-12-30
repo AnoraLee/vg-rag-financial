@@ -504,6 +504,36 @@ def test_a_repeated_search_does_not_beat_a_candidate_that_can_be_carried_out() -
     ]
 
 
+def test_the_page_that_is_open_is_not_opened_again() -> None:
+    open_p1 = {"action": "OPEN", "page": "P1"}
+    pipeline, _ = guided(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH, SEARCH,
+            open_p1, open_p1, open_p1,
+            open_p1, propose("s1", 680, "P1"), open_p1,
+        ],
+        max_steps=3,
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "g8", tau=TAU)
+
+    assert [step.action_taken for step in result.steps][1:] == [
+        'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00 | candidate 1 of 3',
+        "OPEN P1 | phi 0.00 -> 0.00 | candidate 1 of 3",
+        "PROPOSE s1 = 680 tỷ (P1) -> passed all checks | phi 0.00 -> 1.00 | candidate 2 of 3",
+        "answered",
+    ]
+
+    again, _ = react([SLOTS_ONE, SEARCH, open_p1, open_p1, {"action": "OPEN", "page": "P2"}, open_p1])
+    lines = [step.action_taken for step in again.run(QUESTION, "q8", tau=TAU).steps]
+    assert lines[3] == (
+        "OPEN P1: this page is already open in full. Not carried out: "
+        "PROPOSE from it or OPEN another page"
+    )
+    assert lines[4:6] == ["OPEN P2", "OPEN P1"]  # going back to a page is still allowed
+
+
 def test_a_search_shows_its_pages_within_one_shared_budget_of_text() -> None:
     long_page = D1.model_copy(update={"text": D1.text + "x" * 5000})
     llm = ScriptedLLM([SLOTS_ONE, SEARCH, {"action": "REFUSE", "reason": "stop"}])
