@@ -168,10 +168,13 @@ def page_from_chunk(
 class RetrieverEnvironment:
     """The repo's hybrid retriever behind the SEARCH / OPEN interface.
 
-    SEARCH passes its filters to the retriever, which treats them as hints and relaxes
-    them when nothing matches. OPEN can only reopen a page that a SEARCH of this episode
-    returned, because the index stores chunks, not whole documents. `index_pages` is the
-    whole corpus as pages; with it the environment can say which documents can hold a slot.
+    SEARCH with a company filter only ever returns pages of that company: a page of another
+    company can never pass the ent check, so showing it helps nobody. When the period and
+    scope filters leave nothing, they are given up one after the other; the company is not.
+    Without a company filter the retriever is asked once and may relax the filters itself.
+    OPEN can only reopen a page that a SEARCH of this episode returned, because the index
+    stores chunks, not whole documents. `index_pages` is the whole corpus as pages; with it
+    the environment can say which documents can hold a slot.
     """
 
     def __init__(
@@ -206,9 +209,25 @@ class RetrieverEnvironment:
         scope: str | None = None,
     ) -> list[SourcePage]:
         year, _ = parse_period(period)
-        retrieval_filter = RetrievalFilter(
-            company=ticker or None, year=year, scope=scope_key(scope) if scope else None
-        )
+        scope = scope_key(scope) if scope else None
+        if not ticker:
+            return self._remember(self._fetch(query, None, year, scope))
+
+        # The retriever drops every filter when a filtered search finds nothing, the company
+        # included. So its hits are checked here, and the filters are relaxed in a fixed
+        # order: first without the scope, then without the year, never without the company.
+        for relaxed_year, relaxed_scope in dict.fromkeys([(year, scope), (year, None), (None, None)]):
+            hits = self._fetch(query, ticker, relaxed_year, relaxed_scope)
+            pages = [page for page in hits if same_label(page.ticker, ticker)]
+            if pages:
+                return self._remember(pages)
+        return []
+
+    def _fetch(
+        self, query: str, ticker: str | None, year: int | None, scope: str | None
+    ) -> list[SourcePage]:
+        """One call to the retriever, as pages, with the pages locked at the question date removed."""
+        retrieval_filter = RetrievalFilter(company=ticker or None, year=year, scope=scope)
         # With a time lock, fetch more than top_k so that dropping locked pages still leaves k.
         fetch = self.top_k if self.tau is None else self.top_k * 3
         hits = self._retriever.retrieve(
@@ -216,15 +235,18 @@ class RetrieverEnvironment:
             top_k=fetch,
             retrieval_filter=None if retrieval_filter.is_empty() else retrieval_filter,
         )
-        pages: list[SourcePage] = []
-        for hit in hits:
-            page = page_from_chunk(
-                hit.chunk, self._published, self._number_locale, self._default_scope
-            )
-            if is_visible(page, self.tau):
-                self._seen[(page.doc_id, page.page)] = page
-                pages.append(page)
-        return pages[: self.top_k]
+        pages = [
+            page_from_chunk(hit.chunk, self._published, self._number_locale, self._default_scope)
+            for hit in hits
+        ]
+        return [page for page in pages if is_visible(page, self.tau)]
+
+    def _remember(self, pages: list[SourcePage]) -> list[SourcePage]:
+        """Keep the pages a SEARCH returns, so that OPEN can show them again."""
+        shown = pages[: self.top_k]
+        for page in shown:
+            self._seen[(page.doc_id, page.page)] = page
+        return shown
 
     def open(self, doc_id: str, page: int) -> SourcePage | None:
         return self._seen.get((doc_id, page))

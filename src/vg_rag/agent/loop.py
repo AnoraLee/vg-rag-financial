@@ -43,13 +43,15 @@ from vg_rag.verifier.claim_checks import (
     normalize_text,
     number_readings,
     open_failures,
+    parse_period,
     phi,
+    scope_key,
     unit_scale,
     verify_claim,
 )
 
 from .environment import Environment, fits_slot
-from .slots import Decomposition, decompose, evaluate_formula
+from .slots import Decomposition, decompose, evaluate_formula, label_key
 
 # What judges one claim. VG-RAG uses the six rule checks; a baseline can pass another judge.
 Judge = Callable[[Claim, Slot, SourcePage | None, date | None], ClaimVerdict]
@@ -71,11 +73,12 @@ CLAIM_RULES = (
     "brackets, leave the brackets out.\n"
     '- "unit": the unit of that number as the page states it, for example "USD millions" '
     "under a table headed (Millions).\n"
+    '- "page": the ref of the page the quote was copied from, for example "P2".\n'
     "- When the pages do not show a figure, write no claim for it. Never write a placeholder "
     "such as 0.\n"
     'Example: a page prints the lines "Purchases of equipment", "(1,234)", "(1,100)" in a '
     'table headed (Millions). A correct claim has "value": 1234, "unit": "USD millions", '
-    '"quote": "Purchases of equipment (1,234)".'
+    '"quote": "Purchases of equipment (1,234)" and the ref of that page as "page".'
 )
 
 _HELP_HEAD = "Choose ONE action and reply with its JSON object only:"
@@ -83,7 +86,10 @@ _HELP = {
     "SEARCH": (
         '{"action": "SEARCH", "query": "<search words>", "ticker": "<optional>", '
         '"period": "<optional>", "scope": "<optional>"}\n'
-        "  find pages. The three filters are optional."
+        "  find pages. The three filters are optional; write them as the slot writes them. "
+        "A search shows only a short part of each page: OPEN a page to read its figures. "
+        'After a search marked "no new page", the same search again shows the same pages: '
+        "OPEN one of them or PROPOSE from them instead."
     ),
     "OPEN": '{"action": "OPEN", "page": "<page ref such as P2>"}\n  read one page in full.',
     "PROPOSE": (
@@ -473,6 +479,45 @@ def _number(raw: Any, locale: str) -> float | None:
     return -readings[0] if str(raw).strip().startswith(("-", "(")) else readings[0]
 
 
+def search_filters(payload: dict[str, Any], episode: Episode) -> dict[str, str | None]:
+    """The filters a SEARCH is carried out with.
+
+    The LLM writes the filters freely, and a filter the index cannot match is worse than
+    none: "ATVI" is not how the index spells Activision Blizzard. So each filter is kept
+    only in a form the index knows, and dropped otherwise:
+    - ticker: the index's own spelling of a company it holds.
+    - period: kept when a year can be read from it.
+    - scope: kept when it says consolidated or separate.
+    Nothing is added that the LLM did not write.
+    """
+    known = {label_key(ticker): ticker for ticker in episode.env.tickers()}
+    ticker = known.get(label_key(_text(payload, "ticker") or ""))
+    period = _text(payload, "period")
+    if parse_period(period)[0] is None:
+        period = None
+    scope = scope_key(_text(payload, "scope"))
+    if scope not in {"consolidated", "separate"}:
+        scope = None
+    return {"ticker": ticker, "period": period, "scope": scope}
+
+
+def page_for_claim(payload: dict[str, Any], episode: Episode) -> SourcePage | None:
+    """The page a PROPOSE is about.
+
+    Normally the LLM names it. When it writes no page at all, the page is taken from the
+    screen only if there is no doubt which one is meant: the one page open in full, or the
+    only page on screen that contains the quote word for word. The claim then goes through
+    all six checks on that page, as any other claim does.
+    """
+    if _text(payload, "page") is not None:
+        return episode.page_of(payload.get("page"))
+    if episode.view_is_full_page and len(episode.view) == 1:
+        return episode.view[0]
+    quote = normalize_text(_text(payload, "quote") or "")  # as the quote check reads it
+    holding = [page for page in episode.view if quote and quote in normalize_text(page.text)]
+    return holding[0] if len(holding) == 1 else None
+
+
 def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> Candidate:
     """Read one LLM reply as an action. Nothing in the episode changes here."""
     name = str(payload.get("action") or "").strip().upper()
@@ -482,8 +527,7 @@ def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> C
         query = _text(payload, "query")
         if not query:
             return Candidate(name, problem="SEARCH without a query: ignored")
-        filters = {key: _text(payload, key) for key in ("ticker", "period", "scope")}
-        return Candidate(name, query=query, filters=filters)
+        return Candidate(name, query=query, filters=search_filters(payload, episode))
 
     if name == "OPEN":
         known = episode.page_of(payload.get("page"))
@@ -494,9 +538,15 @@ def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> C
 
     if name == "PROPOSE":
         slot = by_id.get(_text(payload, "slot") or "")
-        page = episode.page_of(payload.get("page"))
+        page = page_for_claim(payload, episode)
         if slot is None or slot.is_derived:
             problem = f"PROPOSE for {payload.get('slot')!r}: not a lookup slot, ignored"
+            return Candidate(name, problem=problem)
+        if page is None and _text(payload, "page") is None:
+            problem = (
+                f'PROPOSE {slot.slot_id}: no page given, ignored. Add "page" with the ref of '
+                "the page the quote is on"
+            )
             return Candidate(name, problem=problem)
         if page is None:
             problem = f"PROPOSE {slot.slot_id}: unknown page ref {payload.get('page')!r}, ignored"
@@ -582,11 +632,17 @@ def execute(
         return candidate.problem, False
 
     if candidate.kind == "SEARCH":
+        known_before = len(episode.pages)
         pages = episode.env.search(candidate.query, **candidate.filters)
         episode.view, episode.view_is_full_page = pages, False
         episode.last_query = candidate.query
         refs = ", ".join(episode.ref(page) for page in pages) or "no pages"
-        return f'SEARCH "{candidate.query}" -> {refs}', False
+        used = " | ".join(value for value in candidate.filters.values() if value)
+        line = f'SEARCH "{candidate.query}"' + (f" [{used}]" if used else "") + f" -> {refs}"
+        if pages and len(episode.pages) == known_before:
+            # Said in the history, so that the next step does not search for the same pages again.
+            line += " (no new page)"
+        return line, False
 
     if candidate.kind == "OPEN" and candidate.page is not None:
         episode.view, episode.view_is_full_page = [candidate.page], True

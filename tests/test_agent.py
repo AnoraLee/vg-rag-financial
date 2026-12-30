@@ -194,7 +194,70 @@ def test_retriever_environment_applies_the_time_lock_and_reopens_seen_pages() ->
     assert retriever.calls[-1]["filter"] is None
 
 
-# --- slots -------------------------------------------------------------------------------
+class _StrictRetriever(_FakeRetriever):
+    """Returns only the chunks that match every filter, as the vector store does.
+
+    With `fallback` it behaves as the repo's retriever is configured: when nothing matches,
+    it searches again with no filter at all, so chunks of other companies come back.
+    """
+
+    def __init__(self, chunks: list[DocumentChunk], fallback: bool = False) -> None:
+        super().__init__(chunks)
+        self.fallback = fallback
+
+    def retrieve(self, query: str, top_k: int | None = None, retrieval_filter: Any = None):
+        self.calls.append({"query": query, "top_k": top_k, "filter": retrieval_filter})
+        wanted = retrieval_filter
+        matching = [
+            chunk
+            for chunk in self.chunks
+            if wanted is None
+            or (
+                (not wanted.company or chunk.metadata.company == wanted.company)
+                and (not wanted.year or chunk.metadata.year == wanted.year)
+                and (not wanted.scope or chunk.metadata.scope == wanted.scope)
+            )
+        ]
+        found = matching or (self.chunks if self.fallback else [])
+        return [RetrievedChunk(chunk=chunk, score=1.0) for chunk in found[:top_k]]
+
+
+def _other_company(chunk_id: str) -> DocumentChunk:
+    meta = ChunkMetadata(doc_id=chunk_id, company="Other Co", year=2018, period="FY2018")
+    return DocumentChunk(chunk_id=chunk_id, text="Capital expenditures 9,999", metadata=meta)
+
+
+def _filters(retriever: _FakeRetriever) -> list[tuple[Any, Any, Any]]:
+    return [
+        (call["filter"].company, call["filter"].year, call["filter"].scope)
+        for call in retriever.calls
+    ]
+
+
+def test_a_search_with_a_company_filter_never_shows_another_company() -> None:
+    # The index stores no scope for these chunks, so the scope filter matches nothing and
+    # the retriever falls back to an unfiltered search that ranks another company first.
+    chunks = [_other_company("other__c0"), _chunk("mmm__c0", "mmm")]
+    env = RetrieverEnvironment(_StrictRetriever(chunks, fallback=True), ["3M", "Other Co"])
+
+    pages = env.search("capital expenditures", ticker="3M", period="2018", scope="consolidated")
+
+    assert [page.source_id for page in pages] == ["mmm__c0"]
+    assert env.open("other__c0", 1) is None  # never shown, so it cannot be opened either
+
+
+def test_search_gives_up_the_scope_then_the_year_but_not_the_company() -> None:
+    retriever = _StrictRetriever([_other_company("other__c0"), _chunk("mmm__c0", "mmm")])
+    env = RetrieverEnvironment(retriever, ["3M", "Other Co"])
+
+    pages = env.search("capital expenditures", ticker="3M", period="2019", scope="consolidated")
+
+    assert [page.source_id for page in pages] == ["mmm__c0"]
+    assert _filters(retriever) == [("3M", 2019, "consolidated"), ("3M", 2019, None), ("3M", None, None)]
+
+    retriever.calls.clear()
+    assert env.search("capital expenditures", ticker="Nobody Inc", period="2018") == []
+    assert _filters(retriever) == [("Nobody Inc", 2018, None), ("Nobody Inc", None, None)]
 
 
 def test_slots_get_the_catalogue_spelling_and_default_scope() -> None:
@@ -329,6 +392,84 @@ def test_a_bare_number_is_accepted_as_a_page_ref() -> None:
 
     assert result.steps[2].action_taken == "OPEN P1"
     assert result.steps[3].action_taken == "PROPOSE s1 = 680 tỷ (P1) -> recorded"
+
+
+NO_PAGE = 'PROPOSE s1: no page given, ignored. Add "page" with the ref of the page the quote is on'
+
+
+def without_page(slot: str, value: float, quote: str = QUOTE_D1) -> dict[str, Any]:
+    claim = propose(slot, value, "P1", quote)
+    del claim["page"]
+    return claim
+
+
+def test_a_claim_without_a_page_is_read_on_the_page_that_is_open() -> None:
+    pipeline, _ = react(
+        [SLOTS_ONE, SEARCH, {"action": "OPEN", "page": "P1"}, without_page("s1", 680), {"action": "ANSWER"}]
+    )
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4c", tau=TAU)
+
+    assert result.steps[3].action_taken == "PROPOSE s1 = 680 tỷ (P1) -> recorded"
+    assert result.verified is True
+    assert result.cited_chunk_ids == ["chunk-d1"]
+
+
+def test_a_claim_without_a_page_is_placed_by_its_quote_when_one_page_on_screen_holds_it() -> None:
+    # After the search both P1 and P2 are on screen; only P1 prints "... 680 500".
+    pipeline, _ = react([SLOTS_ONE, SEARCH, without_page("s1", 680)])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4d", tau=TAU)
+
+    assert result.steps[2].action_taken == "PROPOSE s1 = 680 tỷ (P1) -> recorded"
+
+
+def test_a_claim_without_a_page_is_not_guessed_when_the_page_is_in_doubt() -> None:
+    on_both_pages = without_page("s1", 680, quote="Lợi nhuận sau thuế")
+    pipeline, _ = react([SLOTS_ONE, without_page("s1", 680), SEARCH, on_both_pages])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4e", tau=TAU)
+
+    assert result.steps[1].action_taken == NO_PAGE  # nothing on screen yet
+    assert result.steps[3].action_taken == NO_PAGE  # two pages hold this quote
+    assert result.verified is False
+
+
+def test_a_claim_placed_on_the_open_page_still_goes_through_the_six_checks() -> None:
+    # The open page is the parent-company report: the claim is placed there and fails scope.
+    pipeline, _ = guided(
+        [SLOTS_ONE, SEARCH, {"action": "OPEN", "page": "P2"}, without_page("s1", 420, QUOTE_D2)],
+        max_steps=3,
+        candidates=1,
+    )
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "g4f", tau=TAU)
+
+    assert result.steps[3].action_taken == "PROPOSE s1 = 420 tỷ (P2) -> failed scope | phi 0.00 -> 0.83"
+    assert result.verified is False
+
+
+def test_a_search_that_shows_no_new_page_says_so_in_the_history() -> None:
+    pipeline, llm = react([SLOTS_ONE, SEARCH, SEARCH, {"action": "REFUSE", "reason": "stop"}])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4g", tau=TAU)
+
+    assert result.steps[1].action_taken == 'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2'
+    assert result.steps[2].action_taken == 'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 (no new page)'
+    assert '2. SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 (no new page)' in llm.prompts[3]
+
+
+def test_search_filters_are_kept_only_in_a_form_the_index_knows() -> None:
+    loose = {"action": "SEARCH", "query": "lợi nhuận", "ticker": "a.b.c", "period": "last year", "scope": "group"}
+    unknown = {"action": "SEARCH", "query": "lợi nhuận", "ticker": "XYZ", "period": "FY2023", "scope": "hợp nhất"}
+    pipeline, _ = react([SLOTS_ONE, loose, unknown])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4h", tau=TAU)
+
+    # "a.b.c" is the index's ABC; a period without a year and an unknown scope are dropped.
+    assert result.steps[1].action_taken == 'SEARCH "lợi nhuận" [ABC] -> P1, P2'
+    # A company the index does not hold is dropped, so the search is not emptied by it.
+    assert result.steps[2].action_taken == 'SEARCH "lợi nhuận" [FY2023 | consolidated] -> P1 (no new page)'
 
 
 def test_react_stops_at_the_step_budget() -> None:
@@ -556,7 +697,7 @@ def test_vg_rag_feedback_names_the_failed_check_and_the_agent_repairs_it() -> No
         'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00',
         "PROPOSE s1 = 420 tỷ (P2) -> failed scope | phi 0.00 -> 0.28",
         "PROPOSE s2 = 310 tỷ (P2) -> failed scope | phi 0.28 -> 0.83",  # 5/6, as in the proposal
-        'SEARCH "lợi nhuận sau thuế" -> P1 | phi 0.83 -> 0.83',
+        'SEARCH "lợi nhuận sau thuế" [consolidated] -> P1 (no new page) | phi 0.83 -> 0.83',
         "PROPOSE s1 = 680 tỷ (P1) -> passed all checks | phi 0.83 -> 0.89",
         "PROPOSE s2 = 500 tỷ (P1) -> passed all checks | phi 0.89 -> 1.00",
         "answered",
@@ -985,7 +1126,7 @@ def test_retry_on_reject_runs_the_whole_pass_again_with_the_reasons() -> None:
         FIRST_SEARCH,
         "PASS 1 | PROPOSE s1 = 420 tỷ (P2) -> failed scope; "
         "PROPOSE s2 = 310 tỷ (P2) -> failed scope | phi 0.83",
-        'PASS 2 | SEARCH "lợi nhuận sau thuế hợp nhất" -> P1',
+        'PASS 2 | SEARCH "lợi nhuận sau thuế hợp nhất" [consolidated] -> P1 (no new page)',
         "PASS 2 | PROPOSE s1 = 680 tỷ (P1) -> passed all checks; "
         "PROPOSE s2 = 500 tỷ (P1) -> passed all checks | phi 1.00",
         "answered",
@@ -1042,7 +1183,7 @@ def test_retry_searches_with_the_question_again_when_no_search_is_written() -> N
 
     result = pipeline.run(QUESTION, "t8", tau=TAU)
 
-    assert actions(result)[2] == f'PASS 2 | SEARCH "{QUESTION}" -> P1, P2'
+    assert actions(result)[2] == f'PASS 2 | SEARCH "{QUESTION}" -> P1, P2 (no new page)'
     assert result.verified is True
 
 

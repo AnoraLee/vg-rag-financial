@@ -68,7 +68,7 @@ READ_HELP = (
 
 SEARCH_HELP = (
     "Write ONE new search that can find the figures still missing. The three filters are "
-    "optional.\n"
+    "optional; write them as the slot writes them.\n"
     'Reply with {"query": "<search words>", "ticker": "<optional>", "period": "<optional>", '
     '"scope": "<optional>"}.'
 )
