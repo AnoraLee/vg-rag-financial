@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Run every configuration on the dev split, one after the other.
+#
+#   bash scripts/run_dev_all.sh                 # all of them, the most important first
+#   bash scripts/run_dev_all.sh vg_rag react    # only these
+#
+# The dev split is used so that the test split stays untouched while the code still changes.
+# Each run writes outputs/runs/dev_<name>.jsonl and outputs/reports/dev_<name>.json, and its
+# full console output goes to outputs/logs/dev_<name>.log. A run that fails does not stop the
+# rest. A run that was cut off continues where it stopped when started again; to run it from
+# scratch (after a code change), delete its outputs/runs/dev_<name>.jsonl first.
+set -u
+
+DATASET=${DATASET:-financebench}
+EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_dev.jsonl}
+LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama_t0.yaml}
+
+declare -A COMMAND=(
+  [vg_rag]="scripts/08_run_agent.py --mode vg_rag --numeric-only"
+  [single_pass_slots]="scripts/08_run_agent.py --mode single_pass --numeric-only"
+  [react]="scripts/08_run_agent.py --mode react --numeric-only"
+  [retry_on_reject]="scripts/08_run_agent.py --mode retry --numeric-only"
+  [self_eval]="scripts/08_run_agent.py --mode self_eval --numeric-only"
+  [voting]="scripts/08_run_agent.py --mode voting --numeric-only"
+  [single_pass_slots_unchecked]="scripts/08_run_agent.py --mode single_pass --no-final-check --numeric-only"
+  [closed_book]="scripts/06_run_extra_baselines.py --mode closed_book"
+  [oracle]="scripts/06_run_extra_baselines.py --mode oracle"
+  [single_pass]="scripts/03_run_baseline.py"
+  [single_pass_verified]="scripts/04_run_vg_rag.py --experiment-config configs/experiments/single_pass_verified.yaml"
+  [verify_loop]="scripts/04_run_vg_rag.py --mode vg_rag"
+)
+ORDER=(vg_rag single_pass_slots react retry_on_reject self_eval voting
+  single_pass_slots_unchecked closed_book oracle single_pass single_pass_verified verify_loop)
+
+if [ "$#" -gt 0 ]; then NAMES=("$@"); else NAMES=("${ORDER[@]}"); fi
+if [ ! -f "$EVAL_FILE" ]; then
+  echo "no dev file at $EVAL_FILE: run scripts/01_clean_and_prepare_data.py first"
+  exit 1
+fi
+
+mkdir -p outputs/logs
+echo "dev file: $EVAL_FILE ($(wc -l < "$EVAL_FILE") questions) | LLM config: $LLM_CONFIG"
+for name in "${NAMES[@]}"; do
+  if [ -z "${COMMAND[$name]:-}" ]; then
+    echo "unknown configuration: $name"
+    continue
+  fi
+  log="outputs/logs/dev_${name}.log"
+  echo "[$(date +%H:%M:%S)] start ${name}"
+  # The command is split into words on purpose.
+  # shellcheck disable=SC2086
+  uv run python ${COMMAND[$name]} --dataset "$DATASET" --eval-file "$EVAL_FILE" \
+    --llm-config "$LLM_CONFIG" --run-name "dev_${name}" > "$log" 2>&1
+  echo "[$(date +%H:%M:%S)] done  ${name} (exit $?)"
+  grep -E "Total samples|Numerical Accuracy|Avg Steps|Avg Latency" "$log" | sed 's/^/    /'
+done
+echo "[$(date +%H:%M:%S)] all done"
