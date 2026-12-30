@@ -17,7 +17,7 @@ from vg_rag.llm.client import LLMClientProtocol
 from vg_rag.verifier.calculator import UnsafeExpressionError, safe_eval_expression
 from vg_rag.verifier.claim_checks import Slot, parse_period, scope_key
 
-MAX_SLOTS = 6
+MAX_SLOTS = 10
 MAX_TICKERS_IN_PROMPT = 150
 FORMULA_FUNCTIONS = {"abs", "round", "min", "max"}
 
@@ -45,35 +45,57 @@ def label_key(label: str) -> str:
     return re.sub(r"[^0-9a-z]", "", label.casefold())
 
 
+# Two worked examples: one question read straight from a report, one that needs a formula.
+# The company in them is invented, so an answer copied from an example fails the ticker check.
+EXAMPLES = (
+    "Example 1. Question: What is the FY2022 revenue of ABC, in USD millions?",
+    '{"slots": [{"id": "s1", "metric": "revenue", "ticker": "ABC", "period": "2022", '
+    '"scope": "consolidated", "unit": "USD millions"}], "answer": "s1"}',
+    "",
+    "Example 2. Question: What is the FY2021 return on average assets of ABC? It is defined "
+    "as FY2021 net income / (average total assets between FY2020 and FY2021).",
+    '{"slots": [{"id": "s1", "metric": "net income", "ticker": "ABC", "period": "2021", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s2", "metric": "total assets", "ticker": "ABC", "period": "2020", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s3", "metric": "total assets", "ticker": "ABC", "period": "2021", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s4", "formula": "s1 / ((s2 + s3) / 2)", "unit": null}], "answer": "s4"}',
+)
+
+
 def build_decompose_prompt(
     question: str,
     tickers: list[str],
     problems: list[str] | None = None,
 ) -> str:
     lines = [
-        f"Question: {question}",
-        "",
-        "List every figure needed to answer the question.",
-        '- A lookup figure is read from a report: give "metric", "ticker", "period", "scope", "unit".',
-        '- A derived figure is computed from other figures: give "formula" over their ids, and "unit".',
+        "List every figure needed to answer a question about company financial reports.",
+        '- A lookup figure is one number read from a report: give "metric", "ticker", "period", '
+        '"scope", "unit".',
+        '- A derived figure is computed from other figures: give "formula" and "unit".',
         "",
         "Rules:",
     ]
     if tickers and len(tickers) <= MAX_TICKERS_IN_PROMPT:
         lines.append(f'- "ticker" must be exactly one of: {", ".join(tickers)}')
     lines += [
-        '- "period" is a fiscal year such as "2023", or a quarter such as "Q2 2024".',
+        '- "period" is a fiscal year such as "2023", or a quarter such as "Q2 2024". A lookup '
+        "figure has one period: a number needed for two years is two lookup figures.",
         '- "scope" is "consolidated", or "separate" when the question asks for the parent company alone.',
         '- "unit" is the unit the question wants the figure in (for example "USD millions", '
         '"tỷ đồng" or "%"), or null when it names none.',
-        "- A formula may use + - * / ( ) and abs(). For a percentage, multiply by 100 in the formula.",
-        '- "answer" is the id of the figure the question finally asks for.',
+        "- A formula uses only ids from your own list (s1, s2, ...), numbers, + - * / ( ) and "
+        "abs(). Never write a metric name in a formula: list that metric as a lookup figure "
+        "and use its id.",
+        "- For a percentage, multiply by 100 in the formula.",
+        f"- List at most {MAX_SLOTS} figures.",
+        '- "answer" is the id of the figure the question finally asks for. It must be in your list.',
         "",
-        "Return a single JSON object of this shape:",
-        '{"slots": [{"id": "s1", "metric": "<metric>", "ticker": "<ticker>", "period": "<period>", '
-        '"scope": "consolidated", "unit": "<unit or null>"}, '
-        '{"id": "s2", "formula": "<formula over ids>", "unit": "<unit or null>"}], '
-        '"answer": "<id>"}',
+        *EXAMPLES,
+        "",
+        f"Question: {question}",
+        "Return a single JSON object of the same shape as the examples.",
     ]
     if problems:
         lines += ["", "Your previous output was rejected:"] + [f"- {item}" for item in problems]
@@ -166,7 +188,10 @@ def parse_decomposition(
             continue
         unknown = [op for op in slot.operands if op not in slots]
         if unknown:
-            problems.append(f"{slot.slot_id}: formula uses undeclared ids {unknown}")
+            problems.append(
+                f"{slot.slot_id}: formula uses undeclared ids {unknown}; list each of them "
+                "as a lookup figure, or use ids that are in your list"
+            )
         elif _has_cycle(slot.slot_id, slots):
             problems.append(f"{slot.slot_id}: formula refers back to itself")
         else:
@@ -179,7 +204,10 @@ def parse_decomposition(
 
     answer = _text(payload, "answer") or (list(slots)[-1] if slots else "")
     if answer not in slots:
-        problems.append(f'"answer" {answer!r} is not a declared slot id')
+        problems.append(
+            f'"answer" {answer!r} is not a declared slot id; add that figure to the list '
+            "or name one that is in it"
+        )
 
     if problems:
         return None, problems
