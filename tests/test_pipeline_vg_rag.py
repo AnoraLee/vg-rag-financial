@@ -389,4 +389,76 @@ def test_generate_json_recovers_truncated_json_without_raw_dump() -> None:
     assert not parsed["answer_text"].startswith("{")
 
 
+def test_openai_client_retries_on_rate_limit_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+    import openai
+
+    import vg_rag.llm.client as client_mod
+    from vg_rag.config import LLMConfig
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(client_mod.time, "sleep", lambda sec: sleeps.append(sec))
+
+    cfg = LLMConfig(provider="gemini", model="gemini-3.5-flash-lite", disable_thinking=False)
+    client = client_mod.OpenAICompatibleLLMClient(cfg)
+    attempts = 0
+
+    def _rate_limited(**kwargs: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            req = httpx.Request("POST", "https://example.com/v1/chat/completions")
+            resp = httpx.Response(429, request=req)
+            raise openai.RateLimitError("rate limit", response=resp, body=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"answer_text": "ok"}'))]
+        )
+
+    client._client.chat.completions.create = _rate_limited  # type: ignore[method-assign]
+    assert client.generate_json("Hi") == {"answer_text": "ok"}
+    assert attempts == 2
+    assert sleeps == [2.0]
+
+
+def test_run_evaluation_incremental_save_and_resume(tmp_path: Any) -> None:
+    from vg_rag.eval import load_results_jsonl, run_evaluation
+    from vg_rag.schemas import RAGResult
+
+    samples = [
+        EvalSample(sample_id="s1", dataset="financebench", question="Q1?", gold_answer="10", gold_numeric=10.0),
+        EvalSample(sample_id="s2", dataset="financebench", question="Q2?", gold_answer="20", gold_numeric=20.0),
+    ]
+    called_ids: list[str] = []
+
+    class _FakePipe:
+        def run(self, question: str, sample_id: str = "", **kwargs: Any) -> RAGResult:
+            called_ids.append(sample_id)
+            num = 10.0 if sample_id == "s1" else 20.0
+            return RAGResult(sample_id=sample_id, mode="baseline", question=question, final_answer=str(num), final_numeric=num)
+
+    # First run saves both; simulate partial checkpoint containing only s1
+    run_dir = tmp_path / "runs"
+    run_dir.mkdir(parents=True)
+    seed_res = RAGResult(sample_id="s1", mode="baseline", question="Q1?", final_answer="10", final_numeric=10.0)
+    (run_dir / "ckpt.jsonl").write_text(seed_res.model_dump_json() + "\n", encoding="utf-8")
+
+    results, summary = run_evaluation(
+        pipeline=_FakePipe(),
+        samples=samples,
+        run_name="ckpt",
+        outputs_dir=tmp_path,
+        show_progress=False,
+        resume=True,
+    )
+    assert called_ids == ["s2"]
+    assert [r.sample_id for r in results] == ["s1", "s2"]
+    assert summary["total_samples"] == 2
+    assert summary["numeric_accuracy"] == pytest.approx(1.0)
+    reloaded = load_results_jsonl(run_dir / "ckpt.jsonl")
+    assert [r.sample_id for r in reloaded] == ["s1", "s2"]
+
+
+
 

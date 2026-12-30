@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Protocol
 
 import openai
@@ -17,6 +18,21 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IG
 
 class LLMClientProtocol(Protocol):
     """Minimal LLM interface used by RAG pipelines and unit tests."""
+
+    def _call_with_backoff(
+        self,
+        kwargs: dict[str, Any],
+        max_retries: int = 4,
+        base_delay: float = 2.0,
+    ) -> Any:
+        for attempt in range(max_retries + 1):
+            try:
+                return self._client.chat.completions.create(**kwargs)
+            except (openai.RateLimitError, openai.APIConnectionError):
+                if attempt >= max_retries:
+                    return None
+                time.sleep(base_delay * (2**attempt))
+        return None
 
     def generate(
         self,
@@ -115,6 +131,21 @@ class OpenAICompatibleLLMClient:
             timeout=config.timeout_seconds,
         )
 
+    def _call_with_backoff(
+        self,
+        kwargs: dict[str, Any],
+        max_retries: int = 4,
+        base_delay: float = 2.0,
+    ) -> Any:
+        for attempt in range(max_retries + 1):
+            try:
+                return self._client.chat.completions.create(**kwargs)
+            except (openai.RateLimitError, openai.APIConnectionError):
+                if attempt >= max_retries:
+                    return None
+                time.sleep(base_delay * (2**attempt))
+        return None
+
     def generate(
         self,
         user_prompt: str,
@@ -156,13 +187,13 @@ class OpenAICompatibleLLMClient:
             kwargs["response_format"] = {"type": "json_object"}
 
         try:
-            response = self._client.chat.completions.create(**kwargs)
+            response = self._call_with_backoff(kwargs)
         except openai.BadRequestError:
             if not json_mode:
                 raise
             kwargs.pop("response_format", None)
             try:
-                response = self._client.chat.completions.create(**kwargs)
+                response = self._call_with_backoff(kwargs)
             except (openai.InternalServerError, openai.APITimeoutError):
                 return ""
         except (openai.InternalServerError, openai.APITimeoutError):
@@ -171,10 +202,12 @@ class OpenAICompatibleLLMClient:
             retry_kwargs["temperature"] = max(0.25, eff_temp + 0.15)
             retry_kwargs["max_tokens"] = min(512, eff_max_tokens)
             try:
-                response = self._client.chat.completions.create(**retry_kwargs)
+                response = self._call_with_backoff(retry_kwargs)
             except (openai.InternalServerError, openai.APITimeoutError):
                 return ""
 
+        if response is None:
+            return ""
         content = response.choices[0].message.content or ""
         return strip_thinking_blocks(content)
 
