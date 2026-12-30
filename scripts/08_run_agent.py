@@ -110,7 +110,7 @@ def print_traces(samples: list, results: list[RAGResult]) -> None:
         for step in result.steps:
             print(f"    {step.step:>2} | {step.action_taken[:400]}")
             if step.query and step.query[:1] in "{[":
-                print(f"       model: {step.query[:500]}")
+                print(f"       model: {step.query[:1500]}")
 
 
 def parse_args() -> argparse.Namespace:
