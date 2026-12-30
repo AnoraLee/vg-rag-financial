@@ -14,7 +14,9 @@ The methods differ only in what the verifier is used for while the agent works (
   (2) among the candidates of a step, the one with the highest Phi is carried out,
   (3) the system answers as soon as Phi = 1, and refuses at once when no document
       available at the question date can hold a slot.
-The checks used at each step and at the end are the same function.
+- Self-Eval Search: VG-RAG with the LLM as the judge of each claim instead of the rule checks.
+  Its judging calls are paid from the same budget, and the final check still uses the rules.
+In VG-RAG the checks used at each step and at the end are the same function.
 """
 
 from __future__ import annotations
@@ -110,6 +112,7 @@ class AgentConfig(BaseModel):
     tag_pages: bool = False  # label each page on screen with the open slots it can serve
     stop_at_phi: bool = False  # answer as soon as Phi = 1, and accept ANSWER only then
     strong_refusal: bool = False  # refuse at once when no document can hold a lookup slot
+    call_budget: int | None = None  # cap on LLM calls after the slot call, judging included
     snippet_chars: int = 500  # how much of each page a SEARCH shows
     open_chars: int = 6000  # how much of a page an OPEN shows
     history_lines: int = 12  # how many past steps the prompt lists
@@ -151,6 +154,7 @@ class Episode:
     claims: dict[str, list[Claim]] = field(default_factory=dict)
     # One verdict per claim, in the same order. Filled only when the loop is guided.
     verdicts: dict[str, list[ClaimVerdict]] = field(default_factory=dict)
+    judgments: dict[tuple, ClaimVerdict] = field(default_factory=dict)  # one per distinct claim
     pages: list[SourcePage] = field(default_factory=list)  # P1, P2, ... in order of appearance
     view: list[SourcePage] = field(default_factory=list)  # what is on screen now
     view_is_full_page: bool = False
@@ -505,26 +509,45 @@ def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> C
     return Candidate(name, problem=f"invalid action {name!r}: ignored")
 
 
-def choose(candidates: list[Candidate], episode: Episode, judge: Judge) -> int:
+def judge_claim(candidate: Candidate, episode: Episode, judge: Judge) -> bool:
+    """Fill in the candidate's verdict. Returns True when the judge was really asked.
+
+    The same claim is judged once per question: a repeat reuses the earlier verdict. For the
+    rule checks this changes nothing; for an LLM judge it saves a call.
+    """
+    claim, slot = candidate.claim, candidate.slot
+    if claim is None or slot is None:
+        return False
+    key = (claim.slot_id, claim.value, claim.unit, claim.quote, claim.doc_id, claim.page)
+    if key in episode.judgments:
+        candidate.verdict = episode.judgments[key]
+        return False
+    page = episode.env.open(claim.doc_id, claim.page)
+    candidate.verdict = episode.judgments[key] = judge(claim, slot, page, episode.env.tau)
+    return True
+
+
+def choose(candidates: list[Candidate], episode: Episode, judge: Judge) -> tuple[int, int]:
     """Which candidate to carry out: the highest Phi of the next state, the first on a tie.
 
     Only a PROPOSE can change Phi, so only PROPOSE candidates are judged; every other action
     leaves Phi where it is. A reply that cannot be carried out is not a candidate. If none
     can be carried out, the first one is returned and the step is spent on its error message.
+    Returns (index of the chosen candidate, how many times the judge was asked).
     """
     current = episode.phi()
-    best_index, best_score = 0, -1.0
+    best_index, best_score, asked = 0, -1.0, 0
     for index, candidate in enumerate(candidates):
         if candidate.problem is not None:
             continue
         score = current
         if candidate.claim is not None and candidate.slot is not None:
-            page = episode.env.open(candidate.claim.doc_id, candidate.claim.page)
-            candidate.verdict = judge(candidate.claim, candidate.slot, page, episode.env.tau)
-            score = episode.phi_with(candidate.slot.slot_id, candidate.verdict)
+            asked += judge_claim(candidate, episode, judge)
+            if candidate.verdict is not None:
+                score = episode.phi_with(candidate.slot.slot_id, candidate.verdict)
         if score > best_score:  # strictly greater: an earlier candidate keeps a tie
             best_index, best_score = index, score
-    return best_index
+    return best_index, asked
 
 
 def execute(
@@ -553,9 +576,9 @@ def execute(
         line = f"PROPOSE {slot.slot_id} = {shown} ({ref})"
         if not config.guided:
             return f"{line} -> recorded", False
-        verdict = candidate.verdict or judge(
-            claim, slot, episode.env.open(claim.doc_id, claim.page), episode.env.tau
-        )
+        if candidate.verdict is None:
+            judge_claim(candidate, episode, judge)
+        verdict = candidate.verdict
         episode.verdicts.setdefault(slot.slot_id, []).append(verdict)
         if not config.feedback:
             return f"{line} -> recorded", False
@@ -665,6 +688,8 @@ class AgentPipeline:
         self.environment_factory = environment_factory
         self.config = config or AgentConfig()
         self.judge = judge
+        # LLM calls one judgment costs: 0 for the rule checks, 1 for an LLM judge.
+        self.judge_cost = int(getattr(judge, "cost", 0))
 
     def rollout(
         self,
@@ -676,13 +701,21 @@ class AgentPipeline:
         """Run the action steps for one question whose slots are already known."""
         config = self.config
         episode = Episode(decomposition=decomposition, env=env)
-        width = max(1, config.candidates)
-        if temperature is None and width > 1:
+        if temperature is None and config.candidates > 1:
             temperature = config.candidate_temperature  # identical candidates would be useless
+        cost = self.judge_cost if config.guided else 0
         calls = 0
 
         for step in range(1, config.max_steps + 1):
+            width = max(1, config.candidates)
             steps_left = config.max_steps - step + 1
+            if config.call_budget is not None:
+                # Start a step only if every candidate of it can be both written and judged.
+                left = config.call_budget - calls
+                width = min(width, left // (1 + cost))
+                if width < 1:
+                    break
+                steps_left = min(steps_left, left // width)
             prompt = build_step_prompt(question, episode, steps_left, config)
             payloads: list[dict[str, Any]] = []
             for _ in range(width):
@@ -693,7 +726,8 @@ class AgentPipeline:
                 payloads.append(reply if isinstance(reply, dict) else {})
 
             candidates = [prepare(payload, episode, config) for payload in payloads]
-            chosen = choose(candidates, episode, self.judge) if config.guided else 0
+            chosen, asked = choose(candidates, episode, self.judge) if config.guided else (0, 0)
+            calls += asked * cost
             phi_before = episode.phi()
             pages_before = len(episode.pages)
             line, done = execute(candidates[chosen], episode, config, self.judge)

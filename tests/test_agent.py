@@ -1,4 +1,4 @@
-"""Tests for the agent: time-locked environment, slots, ReAct, the vote and VG-RAG.
+"""Tests for the agent: time-locked environment, slots, ReAct, the vote, VG-RAG and Self-Eval.
 
 They use the proposal's made-up company ABC and a scripted LLM, so no model is called.
 d1: consolidated report 2023 (published 10/03/2024): 680 for 2023, 500 for 2022.
@@ -16,9 +16,11 @@ import pytest
 from vg_rag.agent import (
     AgentConfig,
     InMemoryEnvironment,
+    LLMJudge,
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
+    SelfEvalSearchPipeline,
     VerifierGuidedPipeline,
     decompose,
     evaluate_formula,
@@ -28,8 +30,9 @@ from vg_rag.agent import (
     vote,
 )
 from vg_rag.agent.react import REFUSED_TEXT
+from vg_rag.agent.self_eval import verdict_from_reply
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
-from vg_rag.verifier.claim_checks import Slot, SourcePage
+from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
 
 TAU = date(2024, 3, 15)
 TABLE = "Đơn vị tính: tỷ đồng\nChỉ tiêu Năm 2023 Năm 2022\nLợi nhuận sau thuế {a} {b}\n"
@@ -689,3 +692,171 @@ def test_react_and_vg_rag_accept_a_claim_under_the_same_rule() -> None:
     assert with_guidance.run(QUESTION, "g10", tau=TAU).steps[-1].action_taken == (
         "refused (weak): s1: failed scope"
     )
+
+
+# --- Self-Eval Search --------------------------------------------------------------------
+
+ACCEPT = {"missing": []}
+WRONG_SCOPE = {"missing": ["scope"]}
+WRONG_NUMBER = {"missing": ["num"]}
+JUDGE_QUESTION = "Is the claim correct and fully supported"
+
+
+def in_memory(tau: date | None) -> InMemoryEnvironment:
+    return InMemoryEnvironment(PAGES, tau=tau)
+
+
+def self_eval(
+    replies: list[dict[str, Any]], max_steps: int = 6, candidates: int = 3, **switches: Any
+) -> tuple[SelfEvalSearchPipeline, ScriptedLLM]:
+    llm = ScriptedLLM(replies)
+    pipeline = SelfEvalSearchPipeline(
+        llm=llm,
+        environment_factory=in_memory,
+        config=vg_rag_config(max_steps=max_steps, candidates=candidates, **switches),
+    )
+    return pipeline, llm
+
+
+def test_llm_judge_turns_the_reply_into_the_six_answers() -> None:
+    every_content_check = ["quote", "num", "ent", "per", "scope"]
+
+    assert verdict_from_reply({"missing": []}, D2).passed is True
+    assert verdict_from_reply({"missing": ["Scope ", "num"]}, D2).failed == ["num", "scope"]
+    assert verdict_from_reply({"missing": ["scope"]}, D2).g == pytest.approx(5 / 6)
+    # A judgment that cannot be read, or names a problem outside the list, verifies nothing.
+    assert verdict_from_reply({"missing": ["the number looks wrong"]}, D2).failed == every_content_check
+    assert verdict_from_reply({"answer": "fine"}, D2).failed == every_content_check
+    assert verdict_from_reply("yes", D2).failed == every_content_check
+    assert verdict_from_reply({"missing": []}, None).failed == ["time"]
+
+    claim = Claim(slot_id="s1", value=420, unit="tỷ", quote=QUOTE_D2, doc_id="d2", page=9)
+    slot = Slot(slot_id="s1", metric="lợi nhuận sau thuế", ticker="ABC", period="2023")
+    llm = ScriptedLLM([WRONG_SCOPE])
+
+    assert LLMJudge(llm)(claim, slot, D2, TAU).failed == ["scope"]
+    prompt = llm.prompts[0]
+    assert JUDGE_QUESTION in prompt
+    assert "Slot s1: lợi nhuận sau thuế | company ABC | period 2023 | scope consolidated" in prompt
+    assert "Claim: 420 tỷ" in prompt
+    assert f'Quote: "{QUOTE_D2}"' in prompt
+    assert "Cited page [ABC | 2023 | công ty mẹ | unit: tỷ đồng]:" in prompt
+    assert '- "scope": the report scope of the page' in prompt
+
+
+def test_self_eval_differs_from_vg_rag_only_in_the_judge() -> None:
+    rules = VerifierGuidedPipeline(ScriptedLLM([]), in_memory)
+    self_judged = SelfEvalSearchPipeline(ScriptedLLM([]), in_memory)
+
+    assert self_judged.config == rules.config
+    assert self_judged.config.call_budget == 18  # T x N, on top of the slot call
+    assert (rules.judge_cost, self_judged.judge_cost) == (0, 1)
+    assert isinstance(self_judged.judge, LLMJudge)
+
+
+def test_self_eval_stops_when_the_llm_is_satisfied_but_the_final_check_uses_the_rules() -> None:
+    # The LLM accepts the parent-company figure; the rule checks fail its scope.
+    pipeline, _ = self_eval(
+        [SLOTS_ONE, SEARCH, propose("s1", 420, "P2", QUOTE_D2), ACCEPT], candidates=1
+    )
+
+    result = pipeline.run(QUESTION, "e1", tau=TAU)
+
+    assert result.mode == "self_eval"
+    assert result.verified is False
+    assert result.num_steps == 4  # slot call + 2 actions + 1 judgment
+    assert [step.action_taken for step in result.steps][1:] == [
+        'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00',
+        "PROPOSE s1 = 420 tỷ (P2) -> passed all checks | phi 0.00 -> 1.00",
+        "refused (weak): s1: failed scope",
+    ]
+
+
+def test_self_eval_feedback_uses_the_same_fixed_sentences() -> None:
+    pipeline, llm = self_eval(
+        [
+            SLOTS_ONE,
+            SEARCH,
+            propose("s1", 420, "P2", QUOTE_D2), WRONG_SCOPE,
+            SEARCH_CONSOLIDATED,
+            propose("s1", 680, "P1"), ACCEPT,
+        ],
+        candidates=1,
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "e2", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
+    assert result.num_steps == 7  # slot call + 4 actions + 2 judgments
+    assert JUDGE_QUESTION in llm.prompts[3]
+    assert "The slot needs: consolidated. Next: SEARCH with the scope filter." in llm.prompts[4]
+
+
+def test_self_eval_chooses_among_candidates_by_the_llm_verdicts() -> None:
+    pipeline, _ = self_eval(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH, SEARCH,
+            propose("s1", 420, "P2", QUOTE_D2), propose("s1", 680, "P1"), SEARCH,
+            WRONG_SCOPE, ACCEPT,
+        ]
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "e3", tau=TAU)
+
+    assert result.verified is True
+    assert result.num_steps == 9  # slot call + 2 steps x 3 candidates + 2 judgments
+    assert result.steps[2].action_taken == (
+        "PROPOSE s1 = 680 tỷ (P1) -> passed all checks | phi 0.00 -> 1.00 | candidate 2 of 3"
+    )
+
+
+def test_self_eval_pays_for_judging_inside_the_same_budget() -> None:
+    guesses = [propose("s1", value, "P1") for value in range(1, 16)]  # none is on the page
+    searches = [SEARCH, SEARCH, SEARCH]
+
+    # VG-RAG: judging is free, so all 6 steps of 3 candidates fit in the 19 calls.
+    rules, _ = guided([SLOTS_ONE, *searches, *guesses])
+    by_rules = rules.run(QUESTION, "e4", tau=TAU)
+    assert by_rules.num_steps == 19
+    assert len(by_rules.steps) == 1 + 6 + 1  # slots, 6 action steps, final check
+
+    # Self-Eval: a step of 3 PROPOSE candidates costs 3 + 3 calls, so only 4 steps fit.
+    script = [
+        SLOTS_ONE,
+        *searches,
+        *guesses[0:3], WRONG_NUMBER, WRONG_NUMBER, WRONG_NUMBER,
+        *guesses[3:6], WRONG_NUMBER, WRONG_NUMBER, WRONG_NUMBER,
+        guesses[6], WRONG_NUMBER,
+    ]  # fmt: skip
+    judged, llm = self_eval(script)
+    by_llm = judged.run(QUESTION, "e4", tau=TAU)
+
+    assert by_llm.num_steps == 18  # never more than 19
+    assert len(llm.prompts) == 18
+    assert len(by_llm.steps) == 1 + 4 + 1
+    # With 3 calls left only one candidate can be both written and judged in the last step.
+    assert by_llm.steps[4].action_taken == "PROPOSE s1 = 7 tỷ (P1) -> failed num | phi 0.83 -> 0.83"
+    assert by_llm.steps[-1].action_taken == "refused (weak): s1: failed num"
+
+
+def test_the_same_claim_is_judged_once() -> None:
+    same = propose("s1", 420, "P2", QUOTE_D2)
+    pipeline, llm = self_eval(
+        [SLOTS_ONE, SEARCH, SEARCH, SEARCH, same, same, same, WRONG_SCOPE], max_steps=3
+    )
+
+    pipeline.run(QUESTION, "e5", tau=TAU)
+
+    assert sum(JUDGE_QUESTION in prompt for prompt in llm.prompts) == 1
+
+
+def test_self_eval_keeps_the_index_refusal() -> None:
+    pipeline, llm = self_eval([SLOTS_ONE])
+
+    result = pipeline.run(QUESTION, "e6", tau=BEFORE_PUBLICATION)
+
+    assert len(llm.prompts) == 1
+    assert result.steps[-1].action_taken.startswith("refused (strong): s1: no document")
+

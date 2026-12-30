@@ -12,6 +12,7 @@ from .environment import (
 from .guided import VerifierGuidedPipeline, vg_rag_config
 from .loop import AgentConfig, AgentPipeline, Decision, decide
 from .react import ReActPipeline
+from .self_eval import LLMJudge, SelfEvalSearchPipeline
 from .slots import Decomposition, decompose, evaluate_formula, parse_decomposition
 from .voting import MultiRolloutVotingPipeline, vote
 
@@ -22,9 +23,11 @@ __all__ = [
     "Decomposition",
     "Environment",
     "InMemoryEnvironment",
+    "LLMJudge",
     "MultiRolloutVotingPipeline",
     "ReActPipeline",
     "RetrieverEnvironment",
+    "SelfEvalSearchPipeline",
     "VerifierGuidedPipeline",
     "decide",
     "decompose",

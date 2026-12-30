@@ -9,6 +9,8 @@ that the six rule checks run after every PROPOSE, and their result is used in th
 3. stopping: the system answers as soon as Phi = 1, refuses at once when the index has no
    document for a slot (strong refusal), and refuses when the steps run out (weak refusal).
 No model is trained and no LLM call is spent on judging: 1 + T x N = 1 + 6 x 3 = 19 calls.
+The setting carries that cap (`call_budget`), so a method that reuses it with an LLM as
+the judge has to pay for its judging inside the same 19 calls.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ def vg_rag_config(
         tag_pages=tag_pages,
         strong_refusal=strong_refusal,
         stop_at_phi=True,
+        call_budget=max_steps * candidates,
     )
 
 

@@ -1,13 +1,15 @@
-"""Run the agent methods of the proposal: ReAct, Multi-rollout Voting, or VG-RAG.
+"""Run the agent methods of the proposal: ReAct, Multi-rollout Voting, VG-RAG or Self-Eval Search.
 
-All three use the same slots, the same six actions and the same final check (the six claim
+All four use the same slots, the same six actions and the same final check (the six claim
 checks). Budget in LLM calls per question, with the defaults below:
-- react:  1 slot call + up to 18 steps of 1 candidate    = 19
-- voting: 1 slot call + 3 rollouts of up to 6 steps      = 19
-- vg_rag: 1 slot call + up to 6 steps of 3 candidates    = 19
+- react:     1 slot call + up to 18 steps of 1 candidate    = 19
+- voting:    1 slot call + 3 rollouts of up to 6 steps      = 19
+- vg_rag:    1 slot call + up to 6 steps of 3 candidates    = 19
+- self_eval: 1 slot call + 18 calls shared by candidates and the LLM's judgments = 19
 
 VG-RAG runs the checks after every PROPOSE and uses the result as feedback, to choose among
-the candidates, and to stop. Each of these can be switched off for an ablation.
+the candidates, and to stop. Each of these can be switched off for an ablation. Self-Eval
+Search is the same loop with the same switches; the LLM judges each claim instead of the rules.
 
 The corpus has no publication dates yet, so these runs have no question date and the time
 lock is off. Give the environment a `published` table and pass `tau` to switch it on.
@@ -24,6 +26,7 @@ from vg_rag.agent import (
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
+    SelfEvalSearchPipeline,
     VerifierGuidedPipeline,
     page_from_chunk,
     vg_rag_config,
@@ -44,7 +47,8 @@ DATASET_SETTINGS = {
     "financebench": {"number_locale": "en", "default_scope": "consolidated"},
 }
 FALLBACK_SETTINGS = {"number_locale": "vi", "default_scope": None}
-DEFAULT_STEPS = {"react": 18, "voting": 6, "vg_rag": 6}
+DEFAULT_STEPS = {"react": 18, "voting": 6, "vg_rag": 6, "self_eval": 6}
+GUIDED = {"vg_rag": VerifierGuidedPipeline, "self_eval": SelfEvalSearchPipeline}
 
 
 class KeepGoing:
@@ -85,8 +89,12 @@ def refusal_kinds(results: list[RAGResult]) -> Counter[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run ReAct, Multi-rollout Voting or VG-RAG.")
-    parser.add_argument("--mode", choices=["react", "voting", "vg_rag"], required=True)
+    parser = argparse.ArgumentParser(
+        description="Run ReAct, Multi-rollout Voting, VG-RAG or Self-Eval Search."
+    )
+    parser.add_argument(
+        "--mode", choices=["react", "voting", "vg_rag", "self_eval"], required=True
+    )
     parser.add_argument("--dataset", default="financebench")
     parser.add_argument("--eval-file", default=None)
     parser.add_argument("--chunks-file", default=None, help="Processed chunks JSONL (company list).")
@@ -101,7 +109,7 @@ def parse_args() -> argparse.Namespace:
         "--max-steps",
         type=int,
         default=None,
-        help="Action steps per rollout. Default: 18 for react, 6 for voting and vg_rag.",
+        help="Action steps per rollout. Default: 18 for react, 6 for the other modes.",
     )
     parser.add_argument("--rollouts", type=int, default=3, help="Rollouts (voting only).")
     parser.add_argument(
@@ -110,19 +118,21 @@ def parse_args() -> argparse.Namespace:
         default=0.7,
         help="Sampling temperature of the rollouts (voting only).",
     )
-    parser.add_argument("--candidates", type=int, default=3, help="Candidates per step (vg_rag only).")
+    parser.add_argument(
+        "--candidates", type=int, default=3, help="Candidates per step (vg_rag and self_eval)."
+    )
     parser.add_argument(
         "--candidate-temperature",
         type=float,
         default=0.7,
-        help="Sampling temperature when there is more than one candidate (vg_rag only).",
+        help="Sampling temperature when there is more than one candidate (vg_rag and self_eval).",
     )
-    parser.add_argument("--no-feedback", action="store_true", help="vg_rag ablation: no reason feedback.")
-    parser.add_argument("--no-page-tags", action="store_true", help="vg_rag ablation: no page labels.")
+    parser.add_argument("--no-feedback", action="store_true", help="Ablation: no reason feedback.")
+    parser.add_argument("--no-page-tags", action="store_true", help="Ablation: no page labels.")
     parser.add_argument(
         "--no-strong-refusal",
         action="store_true",
-        help="vg_rag ablation: do not refuse from the index before searching.",
+        help="Ablation: do not refuse from the index before searching.",
     )
     parser.add_argument("--base-config", default="configs/base.yaml")
     parser.add_argument("--llm-config", default="configs/llm_ollama.yaml")
@@ -203,8 +213,8 @@ def main() -> None:
                 index_pages=index_pages,
             )
 
-        if args.mode == "vg_rag":
-            pipeline = VerifierGuidedPipeline(
+        if args.mode in GUIDED:  # one setting for both, so that only the judge differs
+            pipeline = GUIDED[args.mode](
                 llm=llm,
                 environment_factory=environment_factory,
                 config=vg_rag_config(
