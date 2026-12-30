@@ -99,6 +99,20 @@ def refusal_kinds(results: list[RAGResult]) -> Counter[str]:
     return kinds
 
 
+def print_traces(samples: list, results: list[RAGResult]) -> None:
+    """Show every question step by step: what was done, and the model's own JSON behind it."""
+    by_id = {sample.sample_id: sample for sample in samples}
+    for result in results:
+        sample = by_id.get(result.sample_id)
+        gold = sample.gold_answer if sample else "?"
+        print(f"\n=== {result.sample_id} | gold: {str(gold)[:80]} | answer: {result.final_answer[:80]}")
+        print(f"    Q: {result.question[:300]}")
+        for step in result.steps:
+            print(f"    {step.step:>2} | {step.action_taken[:400]}")
+            if step.query and step.query[:1] in "{[":
+                print(f"       model: {step.query[:500]}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run one slot-based method of the proposal.")
     parser.add_argument(
@@ -155,6 +169,11 @@ def parse_args() -> argparse.Namespace:
         "--no-strong-refusal",
         action="store_true",
         help="Ablation: do not refuse from the index before searching.",
+    )
+    parser.add_argument(
+        "--show-traces",
+        action="store_true",
+        help="Print, for every question, each step and what the model wrote (for small runs).",
     )
     parser.add_argument("--base-config", default="configs/base.yaml")
     parser.add_argument("--llm-config", default="configs/llm_ollama.yaml")
@@ -293,6 +312,8 @@ def main() -> None:
     print(format_selective_table([(run_name, selective_summary(samples, results))]))
     if calls:
         print(f"LLM calls per question: mean {sum(calls) / len(calls):.1f}, max {max(calls)}")
+    if args.show_traces:
+        print_traces(samples, results)
     kinds = refusal_kinds(results)
     if kinds:
         print("Refusals by kind: " + ", ".join(f"{kind} {count}" for kind, count in sorted(kinds.items())))

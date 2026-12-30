@@ -387,7 +387,12 @@ def test_react_refuses_a_question_it_cannot_turn_into_slots() -> None:
 
     assert result.verified is False
     assert result.num_steps == 2
-    assert result.steps[0].action_taken == "refused (not_understood): question not understood"
+    # The record keeps what the model wrote and why the program rejected the last attempt.
+    assert result.steps[0].action_taken == "SLOTS rejected after 2 attempt(s)"
+    assert result.steps[0].query == '[{"slots": []}, {"oops": 1}]'
+    assert result.steps[1].action_taken == (
+        'refused (not_understood): question not understood; "slots" must be a non-empty list'
+    )
 
 
 @pytest.mark.parametrize(

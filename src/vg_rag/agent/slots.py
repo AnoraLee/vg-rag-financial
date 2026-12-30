@@ -191,15 +191,24 @@ def decompose(
     question: str,
     tickers: list[str],
     attempts: int = 2,
+    record: list[dict[str, Any]] | None = None,
 ) -> tuple[Decomposition | None, int]:
-    """Ask the model for the slots, at most `attempts` times. Returns (result, LLM calls used)."""
+    """Ask the model for the slots, at most `attempts` times. Returns (result, LLM calls used).
+
+    `record` receives, for every attempt, what the model wrote and why the program rejected
+    it, so that a refusal can say what went wrong.
+    """
     problems: list[str] | None = None
     for call in range(1, attempts + 1):
         payload = llm.generate_json(
             user_prompt=build_decompose_prompt(question, tickers, problems),
             system_prompt=DECOMPOSE_SYSTEM,
         )
+        if not isinstance(payload, dict):
+            payload = {}
         decomposition, problems = parse_decomposition(payload, tickers)
+        if record is not None:
+            record.append({"reply": payload, "problems": list(problems)})
         if decomposition is not None:
             return decomposition, call
     return None, attempts

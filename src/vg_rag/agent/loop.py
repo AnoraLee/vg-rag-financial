@@ -675,6 +675,30 @@ def refusal_result(
     return build_result(mode, question, sample_id, decision, None, [*traces, final], llm_calls, started)
 
 
+def not_understood_result(
+    mode: str,
+    question: str,
+    sample_id: str,
+    attempts: list[dict[str, Any]],
+    calls: int,
+    started: float,
+) -> RAGResult:
+    """The record of a question whose slots could not be read.
+
+    It keeps what the model wrote at each attempt and the problems the program found in the
+    last one, so that the refusal can be traced to its cause.
+    """
+    problems = attempts[-1]["problems"] if attempts else []
+    decision = Decision(
+        answered=False, kind="not_understood", reasons=["question not understood", *problems]
+    )
+    replies = json.dumps([item["reply"] for item in attempts], ensure_ascii=False, default=str)
+    trace = StepTrace(
+        step=0, query=replies[:2000], action_taken=f"SLOTS rejected after {calls} attempt(s)"
+    )
+    return refusal_result(mode, question, sample_id, decision, [trace], calls, started)
+
+
 # --- the pipeline --------------------------------------------------------------------------
 
 
@@ -784,12 +808,10 @@ class AgentPipeline:
     ) -> RAGResult:
         started = time.perf_counter()
         env = self.environment_factory(tau)
-        decomposition, calls = decompose(self.llm, question, env.tickers())
+        attempts: list[dict[str, Any]] = []
+        decomposition, calls = decompose(self.llm, question, env.tickers(), record=attempts)
         if decomposition is None:
-            decision = Decision(
-                answered=False, kind="not_understood", reasons=["question not understood"]
-            )
-            return refusal_result(self.mode, question, sample_id, decision, [], calls, started)
+            return not_understood_result(self.mode, question, sample_id, attempts, calls, started)
 
         if self.config.strong_refusal:
             missing = unavailable_slots(decomposition, env)
