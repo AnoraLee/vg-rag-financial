@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Run every configuration on the dev split, one after the other.
+#
+#   bash scripts/run_dev_all.sh                 # all of them, the most important first
+#   bash scripts/run_dev_all.sh vg_rag react    # only these
+#   VG_QUOTE_MATCH=loose PREFIX=loose bash scripts/run_dev_all.sh vg_rag   # a variant, kept apart
+#
+# The dev split is used so that the test split stays untouched while the code still changes.
+# Each run writes outputs/runs/dev_<name>.jsonl and outputs/reports/dev_<name>.json, and its
+# full console output goes to outputs/logs/dev_<name>.log. After each run one line shows how
+# every numeric question ended; at the end comes the table of all dev runs. A run that fails does not stop the
+# rest. A run that was cut off continues where it stopped when started again; to run it from
+# scratch (after a code change), delete its outputs/runs/dev_<name>.jsonl first.
+set -u
+
+DATASET=${DATASET:-financebench}
+EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_dev.jsonl}
+LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama_t0.yaml}
+PREFIX=${PREFIX:-dev}  # run names are <PREFIX>_<name>; use another prefix for a variant
+
+declare -A COMMAND=(
+  [vg_rag]="scripts/08_run_agent.py --mode vg_rag --numeric-only"
+  [single_pass_slots]="scripts/08_run_agent.py --mode single_pass --numeric-only"
+  [react]="scripts/08_run_agent.py --mode react --numeric-only"
+  [retry_on_reject]="scripts/08_run_agent.py --mode retry --numeric-only"
+  [self_eval]="scripts/08_run_agent.py --mode self_eval --numeric-only"
+  [voting]="scripts/08_run_agent.py --mode voting --numeric-only"
+  [single_pass_slots_unchecked]="scripts/08_run_agent.py --mode single_pass --no-final-check --numeric-only"
+  [closed_book]="scripts/06_run_extra_baselines.py --mode closed_book"
+  [oracle]="scripts/06_run_extra_baselines.py --mode oracle"
+  [single_pass]="scripts/03_run_baseline.py"
+  [single_pass_verified]="scripts/04_run_vg_rag.py --experiment-config configs/experiments/single_pass_verified.yaml"
+  [verify_loop]="scripts/04_run_vg_rag.py --mode vg_rag"
+  # VG-RAG with the same 18 calls after the slot call, split differently between steps (T)
+  # and candidates per step (N). Not in the default list: name them to run them.
+  [vg_rag_t18_n1]="scripts/08_run_agent.py --mode vg_rag --numeric-only --max-steps 18 --candidates 1"
+  [vg_rag_t9_n2]="scripts/08_run_agent.py --mode vg_rag --numeric-only --max-steps 9 --candidates 2"
+)
+ORDER=(vg_rag single_pass_slots react retry_on_reject self_eval voting
+  single_pass_slots_unchecked closed_book oracle single_pass single_pass_verified verify_loop)
+
+if [ "$#" -gt 0 ]; then NAMES=("$@"); else NAMES=("${ORDER[@]}"); fi
+if [ ! -f "$EVAL_FILE" ]; then
+  echo "no dev file at $EVAL_FILE: run scripts/01_clean_and_prepare_data.py first"
+  exit 1
+fi
+
+mkdir -p outputs/logs
+echo "dev file: $EVAL_FILE ($(wc -l < "$EVAL_FILE") questions) | LLM config: $LLM_CONFIG"
+echo "run names: ${PREFIX}_<name> | quote check: ${VG_QUOTE_MATCH:-exact}"
+for name in "${NAMES[@]}"; do
+  if [ -z "${COMMAND[$name]:-}" ]; then
+    echo "unknown configuration: $name"
+    continue
+  fi
+  log="outputs/logs/${PREFIX}_${name}.log"
+  echo "[$(date +%H:%M:%S)] start ${name}"
+  # The command is split into words on purpose.
+  # shellcheck disable=SC2086
+  uv run python ${COMMAND[$name]} --dataset "$DATASET" --eval-file "$EVAL_FILE" \
+    --llm-config "$LLM_CONFIG" --run-name "${PREFIX}_${name}" > "$log" 2>&1
+  echo "[$(date +%H:%M:%S)] done  ${name} (exit $?)"
+  grep -E "Total samples|Numerical Accuracy|Avg Steps|Avg Latency" "$log" | sed 's/^/    /'
+  # One mark per numeric question, in file order: C correct, W wrong, R refused. Printed now
+  # so the outcome of every question is on screen even if the machine is lost later.
+  if [ -f "outputs/runs/${PREFIX}_${name}.jsonl" ]; then
+    uv run python scripts/10_compare_runs.py --compact --dataset "$DATASET" \
+      --eval-file "$EVAL_FILE" --strip-prefix "${PREFIX}_" \
+      --runs "outputs/runs/${PREFIX}_${name}.jsonl" \
+      2>/dev/null | sed 's/^/    /'
+  fi
+done
+echo "[$(date +%H:%M:%S)] all done"
+# The same marks as a table with the question ids, then Cov, Acc and SelAcc of every dev run.
+if ls outputs/runs/"${PREFIX}"_*.jsonl > /dev/null 2>&1; then
+  uv run python scripts/10_compare_runs.py --dataset "$DATASET" --eval-file "$EVAL_FILE" \
+    --strip-prefix "${PREFIX}_" --runs outputs/runs/"${PREFIX}"_*.jsonl 2>/dev/null
+fi
