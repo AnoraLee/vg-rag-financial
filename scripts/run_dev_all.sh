@@ -31,6 +31,10 @@ declare -A COMMAND=(
   [single_pass]="scripts/03_run_baseline.py"
   [single_pass_verified]="scripts/04_run_vg_rag.py --experiment-config configs/experiments/single_pass_verified.yaml"
   [verify_loop]="scripts/04_run_vg_rag.py --mode vg_rag"
+  # VG-RAG with the same 18 calls after the slot call, split differently between steps (T)
+  # and candidates per step (N). Not in the default list: name them to run them.
+  [vg_rag_t18_n1]="scripts/08_run_agent.py --mode vg_rag --numeric-only --max-steps 18 --candidates 1"
+  [vg_rag_t9_n2]="scripts/08_run_agent.py --mode vg_rag --numeric-only --max-steps 9 --candidates 2"
 )
 ORDER=(vg_rag single_pass_slots react retry_on_reject self_eval voting
   single_pass_slots_unchecked closed_book oracle single_pass single_pass_verified verify_loop)
