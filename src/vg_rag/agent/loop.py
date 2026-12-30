@@ -89,8 +89,8 @@ _HELP = {
         "  find pages. The three filters are optional; write them as the slot writes them. "
         "A search shows the part of each page nearest to the search words: OPEN a page to "
         "read all of it. "
-        'After a search marked "no new page", the same search again shows the same pages: '
-        "OPEN one of them or PROPOSE from them instead."
+        "The same search is not carried out twice: after a search, OPEN one of its pages "
+        "or PROPOSE from them."
     ),
     "OPEN": '{"action": "OPEN", "page": "<page ref such as P2>"}\n  read one page in full.',
     "PROPOSE": (
@@ -188,6 +188,7 @@ class Episode:
     view: list[SourcePage] = field(default_factory=list)  # what is on screen now
     view_is_full_page: bool = False
     last_query: str = ""
+    searches: set[tuple] = field(default_factory=set)  # the searches carried out so far
     history: list[str] = field(default_factory=list)
     traces: list[StepTrace] = field(default_factory=list)
     refusal_reason: str | None = None
@@ -507,6 +508,15 @@ def search_filters(payload: dict[str, Any], episode: Episode) -> dict[str, str |
     return {"ticker": ticker, "period": period, "scope": scope}
 
 
+def search_key(query: str, filters: dict[str, str | None]) -> tuple:
+    """What makes two searches the same search: the same words and the same filters.
+
+    The order of the words and the way the period is written ("2018", "FY2018") do not count.
+    """
+    words = frozenset(normalize_text(query).split())
+    return (words, filters.get("ticker"), parse_period(filters.get("period")), filters.get("scope"))
+
+
 def page_for_claim(payload: dict[str, Any], episode: Episode) -> SourcePage | None:
     """The page a PROPOSE is about.
 
@@ -533,7 +543,16 @@ def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> C
         query = _text(payload, "query")
         if not query:
             return Candidate(name, problem="SEARCH without a query: ignored")
-        return Candidate(name, query=query, filters=search_filters(payload, episode))
+        filters = search_filters(payload, episode)
+        if search_key(query, filters) in episode.searches:
+            # The index does not change within a question, so the same search returns the
+            # same pages. It is not carried out again, and so it is not a candidate either.
+            problem = (
+                f'SEARCH "{query}": already made, it returns the same pages. Not carried out: '
+                "OPEN a page or PROPOSE instead"
+            )
+            return Candidate(name, problem=problem)
+        return Candidate(name, query=query, filters=filters)
 
     if name == "OPEN":
         known = episode.page_of(payload.get("page"))
@@ -639,6 +658,7 @@ def execute(
 
     if candidate.kind == "SEARCH":
         known_before = len(episode.pages)
+        episode.searches.add(search_key(candidate.query, candidate.filters))
         pages = episode.env.search(candidate.query, **candidate.filters)
         episode.view, episode.view_is_full_page = pages, False
         episode.last_query = candidate.query

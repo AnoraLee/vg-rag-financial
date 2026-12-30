@@ -449,14 +449,59 @@ def test_a_claim_placed_on_the_open_page_still_goes_through_the_six_checks() -> 
     assert result.verified is False
 
 
+REPEATED = (
+    'SEARCH "lợi nhuận sau thuế 2023": already made, it returns the same pages. '
+    "Not carried out: OPEN a page or PROPOSE instead"
+)
+
+
 def test_a_search_that_shows_no_new_page_says_so_in_the_history() -> None:
-    pipeline, llm = react([SLOTS_ONE, SEARCH, SEARCH, {"action": "REFUSE", "reason": "stop"}])
+    other_words = {"action": "SEARCH", "query": "lợi nhuận sau thuế"}
+    pipeline, llm = react([SLOTS_ONE, SEARCH, other_words, {"action": "REFUSE", "reason": "stop"}])
 
     result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4g", tau=TAU)
 
     assert result.steps[1].action_taken == 'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2'
-    assert result.steps[2].action_taken == 'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 (no new page)'
-    assert '2. SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 (no new page)' in llm.prompts[3]
+    assert result.steps[2].action_taken == 'SEARCH "lợi nhuận sau thuế" -> P1, P2 (no new page)'
+    assert '2. SEARCH "lợi nhuận sau thuế" -> P1, P2 (no new page)' in llm.prompts[3]
+
+
+def test_the_same_search_is_not_carried_out_twice() -> None:
+    # Same words in another order and the period written another way: still the same search.
+    again = {"action": "SEARCH", "query": "2023 thuế sau lợi nhuận", "period": "FY2023"}
+    first = {"action": "SEARCH", "query": "lợi nhuận sau thuế 2023", "period": "2023"}
+    pipeline, llm = react([SLOTS_ONE, first, again, {"action": "REFUSE", "reason": "stop"}])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q4j", tau=TAU)
+
+    assert result.steps[1].action_taken == 'SEARCH "lợi nhuận sau thuế 2023" [2023] -> P1, P2'
+    assert result.steps[2].action_taken == (
+        'SEARCH "2023 thuế sau lợi nhuận": already made, it returns the same pages. '
+        "Not carried out: OPEN a page or PROPOSE instead"
+    )
+    assert "On screen:\n[P1" in llm.prompts[3]  # the pages of the first search are still shown
+
+
+def test_a_repeated_search_does_not_beat_a_candidate_that_can_be_carried_out() -> None:
+    # Before, a tie went to the first candidate even when it was the same search again.
+    pipeline, _ = guided(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH, SEARCH,
+            SEARCH, {"action": "OPEN", "page": "P1"}, SEARCH,
+            SEARCH, SEARCH, SEARCH,
+        ],
+        max_steps=3,
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "g7", tau=TAU)
+
+    assert [step.action_taken for step in result.steps][1:] == [
+        'SEARCH "lợi nhuận sau thuế 2023" -> P1, P2 | phi 0.00 -> 0.00 | candidate 1 of 3',
+        "OPEN P1 | phi 0.00 -> 0.00 | candidate 2 of 3",
+        f"{REPEATED} | phi 0.00 -> 0.00 | candidate 1 of 3",  # none can be carried out
+        "refused (weak): s1: no claim was proposed",
+    ]
 
 
 def test_a_search_shows_its_pages_within_one_shared_budget_of_text() -> None:
