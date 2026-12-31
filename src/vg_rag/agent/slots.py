@@ -56,7 +56,9 @@ def label_key(label: str) -> str:
     return re.sub(r"[^0-9a-z]", "", label.casefold())
 
 
-# Two worked examples: one question read straight from a report, one that needs a formula.
+# Three worked examples: a figure read straight from a report, a ratio that needs a formula,
+# and a change between two years. The third was added after qwen3:4b, given only the first
+# two, listed the two yearly figures of a growth-rate question and wrote no formula.
 # The company in them is invented, so an answer copied from an example fails the ticker check.
 EXAMPLES = (
     "Example 1. Question: What is the FY2022 revenue of ABC, in USD millions?",
@@ -72,6 +74,14 @@ EXAMPLES = (
     '{"id": "s3", "metric": "total assets", "ticker": "ABC", "period": "2021", '
     '"scope": "consolidated", "unit": null}, '
     '{"id": "s4", "formula": "s1 / ((s2 + s3) / 2)", "unit": null}], "answer": "s4"}',
+    "",
+    "Example 3. Question: By what percentage did the operating income of ABC change from "
+    "FY2021 to FY2022?",
+    '{"slots": [{"id": "s1", "metric": "operating income", "ticker": "ABC", "period": "2021", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s2", "metric": "operating income", "ticker": "ABC", "period": "2022", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s3", "formula": "(s2 - s1) / s1 * 100", "unit": "%"}], "answer": "s3"}',
 )
 
 

@@ -9,6 +9,7 @@ d3: a correction published 20/04/2024 that changes the 2023 figure to 650.
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import Any
 
@@ -36,7 +37,7 @@ from vg_rag.agent import (
 from vg_rag.agent.loop import slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
-from vg_rag.agent.slots import final_figures
+from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt, final_figures
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
 from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
 
@@ -337,6 +338,21 @@ def test_final_figures_are_the_ids_no_formula_uses() -> None:
     repaired, _ = parse_decomposition({"slots": [S1, S2, S3], "answer": "s4"}, ["ABC"])
     assert repaired is not None
     assert "answer=s3 (set by the program" in slots_trace(repaired).action_taken
+
+
+def test_every_worked_example_of_the_prompt_passes_the_program_check() -> None:
+    shown = [json.loads(line) for line in EXAMPLES if line.startswith("{")]
+
+    assert len(shown) == 3
+    for payload in shown:
+        decomposition, problems = parse_decomposition(payload, ["ABC"])
+        assert problems == []
+        assert decomposition is not None and decomposition.answer_repaired is False
+    # The third example is a change between two years: two lookups and one formula.
+    change, _ = parse_decomposition(shown[2], ["ABC"])
+    assert change is not None
+    assert [slot.is_derived for slot in change.slots] == [False, False, True]
+    assert all(line in build_decompose_prompt("q", ["ABC"]) for line in EXAMPLES if line)
 
 
 def test_decompose_retries_once_and_then_gives_up() -> None:
