@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vg_rag.eval.fixed_set import (  # noqa: E402
+    LOFIN_REVISION,
     LOFIN_SEED,
     compare_with_manifest,
     merge_eval_files,
@@ -65,7 +66,7 @@ def main() -> int:
     p_lofin.add_argument("--raw-dir", default=str(ROOT / "data" / "raw" / "lofin" / "hf"))
     p_lofin.add_argument("--size", type=int, default=50)
     p_lofin.add_argument("--seed", default=LOFIN_SEED)
-    p_lofin.add_argument("--revision", default=None, help="Commit of the Hugging Face dataset the files came from.")
+    p_lofin.add_argument("--revision", default=LOFIN_REVISION, help="Commit of the Hugging Face dataset the files came from.")
 
     p_merge = sub.add_parser("merge", help="Join eval files into one fixed set (no sampling).")
     p_merge.add_argument("--inputs", nargs="+", required=True)

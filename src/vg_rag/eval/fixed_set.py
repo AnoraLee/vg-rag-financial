@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 LOFIN_SEED = "lofin-fixed-2026-12-31"
+# The commit of the Hugging Face dataset HYdsl/Open-domain_Financial_QA the question files came from.
+LOFIN_REVISION = "93df3a9f93ded87b46cb5155f9026e8e76d8a2b6"
 LOFIN_FILES = {"table": "numeric_table_test.jsonl", "text": "numeric_text_test.jsonl"}
 # FinanceBench questions are part of LOFin. The team tunes prompts on FinanceBench, so they are
 # left out of the LOFin set to keep it free of questions already used for tuning.
@@ -141,12 +143,18 @@ def split_doc_name(doc_name: str) -> tuple[str | None, int | None]:
     return match.group("ticker"), int(match.group("year"))
 
 
+def lofin_page_id(doc_name: str, page_num: int) -> str:
+    """The id of one page of a LOFin document, in the form the benchmark's own evaluator compares."""
+    return f"{doc_name}_{page_num}"
+
+
 def lofin_eval_sample(row: Mapping[str, Any], set_name: str) -> dict[str, Any]:
     """Turn one LOFin question into the fields of `vg_rag.schemas.EvalSample`.
 
     `company` and `year` stay empty on purpose: the old runner passes `company` to the pipeline as
     a hint, and the document a question needs must not be given away. The gold evidence (document
-    name and page) is kept in `metadata` for scoring.
+    name and page) is kept in `metadata`, and as page ids in `gold_evidence_ids`: only the
+    retrieval score and the oracle baseline read those.
     """
     evidences = [
         {"doc_name": str(ev["doc_name"]), "page_num": ev.get("page_num")} for ev in row.get("evidences") or []
@@ -161,7 +169,9 @@ def lofin_eval_sample(row: Mapping[str, Any], set_name: str) -> dict[str, Any]:
         "gold_unit": "%" if str(answer).strip().endswith("%") else None,
         "company": None,
         "year": None,
-        "gold_evidence_ids": [],
+        "gold_evidence_ids": [
+            lofin_page_id(ev["doc_name"], ev["page_num"]) for ev in evidences if isinstance(ev["page_num"], int)
+        ],
         "metadata": {
             "fixed_set": set_name,
             "origin": row["origin"],
@@ -176,7 +186,7 @@ def select_lofin(
     raw_dir: str | Path,
     size: int,
     seed: str = LOFIN_SEED,
-    revision: str | None = None,
+    revision: str | None = LOFIN_REVISION,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Pick the fixed LOFin set of `size` numeric questions.
 
