@@ -730,6 +730,8 @@ def slots_trace(decomposition: Decomposition) -> StepTrace:
         for slot in decomposition.slots
     ]
     summary = "SLOTS " + "; ".join(parts) + f"; answer={decomposition.answer_slot}"
+    if decomposition.answer_repaired:
+        summary += " (set by the program: the model named an id that is not in its list)"
     return StepTrace(step=0, query="slots", action_taken=summary)
 
 

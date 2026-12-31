@@ -33,8 +33,10 @@ from vg_rag.agent import (
     vg_rag_config,
     vote,
 )
+from vg_rag.agent.loop import slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
+from vg_rag.agent.slots import final_figures
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
 from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
 
@@ -282,7 +284,7 @@ def test_slots_get_the_catalogue_spelling_and_default_scope() -> None:
         ({"slots": [S1, {"id": "s2", "formula": "s1 / s9"}]}, "undeclared ids"),
         ({"slots": [S1, {"id": "s2", "formula": "s1 / s2"}]}, "refers back to itself"),
         ({"slots": [S1, {"id": "s2", "formula": "s1 +* 2"}]}, "cannot be evaluated"),
-        ({"slots": [S1], "answer": "s7"}, "not a declared slot id"),
+        ({"slots": [S1, S2], "answer": "s7"}, "not a declared slot id"),
         ({"slots": [S1, S1]}, "repeated"),
     ],
 )
@@ -291,6 +293,50 @@ def test_bad_slot_output_is_rejected_by_the_program(payload: dict[str, Any], exp
 
     assert decomposition is None
     assert any(expected in problem for problem in problems), problems
+
+
+def test_an_unknown_answer_id_becomes_the_one_final_figure() -> None:
+    # The model copies "s4" from the worked example into a list that ends at s3.
+    decomposition, problems = parse_decomposition(
+        {"slots": [S1, S2, S3], "answer": "s4"}, ["ABC"]
+    )
+
+    assert problems == []
+    assert decomposition is not None
+    assert decomposition.answer_slot == "s3"
+    assert decomposition.answer_repaired is True
+
+    # A list of one figure has one final figure.
+    single, _ = parse_decomposition({"slots": [S1], "answer": "s4"}, ["ABC"])
+    assert single is not None
+    assert (single.answer_slot, single.answer_repaired) == ("s1", True)
+
+    # An id that is in the list is kept, also when it is not the final figure.
+    kept, _ = parse_decomposition({"slots": [S1, S2, S3], "answer": "s1"}, ["ABC"])
+    assert kept is not None
+    assert (kept.answer_slot, kept.answer_repaired) == ("s1", False)
+
+
+def test_an_unknown_answer_id_is_rejected_when_the_final_figure_is_not_unique() -> None:
+    decomposition, problems = parse_decomposition({"slots": [S1, S2], "answer": "s4"}, ["ABC"])
+
+    assert decomposition is None
+    assert len(problems) == 1
+    assert "your list only has s1, s2" in problems[0]
+    # The message names the next free id for the missing formula.
+    assert '{"id": "s3", "formula": "...", "unit": ...}' in problems[0]
+    assert 'set "answer" to "s3"' in problems[0]
+
+
+def test_final_figures_are_the_ids_no_formula_uses() -> None:
+    growth, _ = parse_decomposition(SLOTS_GROWTH, ["ABC"])
+    assert growth is not None
+    assert final_figures(growth.by_id()) == ["s3"]
+    assert slots_trace(growth).action_taken.endswith("answer=s3")
+
+    repaired, _ = parse_decomposition({"slots": [S1, S2, S3], "answer": "s4"}, ["ABC"])
+    assert repaired is not None
+    assert "answer=s3 (set by the program" in slots_trace(repaired).action_taken
 
 
 def test_decompose_retries_once_and_then_gives_up() -> None:
