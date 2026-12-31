@@ -94,6 +94,10 @@ class Environment(Protocol):
         """Documents visible at the question date that can hold the slot; None if unknown."""
         ...
 
+    def document_summaries(self) -> list[SourcePage]:
+        """First visible page of each document at the question date, for document-level retrieval."""
+        ...
+
 
 class InMemoryEnvironment:
     """A small corpus held in memory, ranked by how many query words a page contains.
@@ -135,6 +139,14 @@ class InMemoryEnvironment:
 
     def index(self, slot: Slot) -> list[str] | None:
         return documents_for(slot, self._pages)
+
+    def document_summaries(self) -> list[SourcePage]:
+        first_by_doc: dict[str, SourcePage] = {}
+        for page in self._pages:
+            prev = first_by_doc.get(page.doc_id)
+            if prev is None or page.page < prev.page:
+                first_by_doc[page.doc_id] = page
+        return list(first_by_doc.values())
 
 
 def page_from_chunk(
@@ -255,3 +267,15 @@ class RetrieverEnvironment:
         if self._index_pages is None:
             return None
         return documents_for(slot, (page for page in self._index_pages if is_visible(page, self.tau)))
+
+    def document_summaries(self) -> list[SourcePage]:
+        if self._index_pages is None:
+            return []
+        first_by_doc: dict[str, SourcePage] = {}
+        for page in self._index_pages:
+            if not is_visible(page, self.tau):
+                continue
+            prev = first_by_doc.get(page.doc_id)
+            if prev is None or page.page < prev.page:
+                first_by_doc[page.doc_id] = page
+        return list(first_by_doc.values())

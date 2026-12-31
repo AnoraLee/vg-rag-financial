@@ -70,6 +70,7 @@ def main() -> None:
             run_name=run_name,
             outputs_dir=cfg.paths.outputs,
         )
+    embedder.close()
 
     print(format_summary_markdown(summary, title=f"Baseline Run: {run_name}"))
 

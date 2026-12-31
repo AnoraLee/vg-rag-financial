@@ -32,6 +32,8 @@ from pathlib import Path
 
 from vg_rag.agent import (
     AgentConfig,
+    HiRECConfig,
+    HiRECPipeline,
     MultiRolloutVotingPipeline,
     ReActPipeline,
     RetrieverEnvironment,
@@ -59,7 +61,7 @@ DATASET_SETTINGS = {
     "financebench": {"number_locale": "en", "default_scope": "consolidated"},
 }
 FALLBACK_SETTINGS = {"number_locale": "vi", "default_scope": None}
-DEFAULT_STEPS = {"react": 18, "voting": 6, "vg_rag": 6, "self_eval": 6}
+DEFAULT_STEPS = {"react": 18, "voting": 6, "vg_rag": 6, "self_eval": 6, "hirec": 17}
 GUIDED = {"vg_rag": VerifierGuidedPipeline, "self_eval": SelfEvalSearchPipeline}
 
 
@@ -134,7 +136,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run one slot-based method of the proposal.")
     parser.add_argument(
         "--mode",
-        choices=["single_pass", "retry", "react", "voting", "vg_rag", "self_eval"],
+        choices=["single_pass", "retry", "react", "voting", "vg_rag", "self_eval", "hirec"],
         required=True,
     )
     parser.add_argument("--dataset", default="financebench")
@@ -240,6 +242,8 @@ def main() -> None:
     elif args.mode == "retry":
         label = "retry_on_reject"
         size = f"up to {retry_config(args.call_budget).max_passes} passes"
+    elif args.mode == "hirec":
+        size = f"up to {min(max_steps, max(1, args.call_budget - 1))} curation rounds"
     else:
         size = f"max_steps={max_steps}"
     run_name = args.run_name or f"{label}_{args.dataset}_{cfg.llm.provider}"
@@ -292,6 +296,16 @@ def main() -> None:
                 environment_factory=environment_factory,
                 config=retry_config(args.call_budget),
             )
+        elif args.mode == "hirec":
+            pipeline = HiRECPipeline(
+                llm=llm,
+                environment_factory=environment_factory,
+                config=HiRECConfig(
+                    max_iterations=max_steps,
+                    call_budget=args.call_budget,
+                    final_check=not args.no_final_check,
+                ),
+            )
         elif args.mode in GUIDED:  # one setting for both, so that only the judge differs
             pipeline = GUIDED[args.mode](
                 llm=llm,
@@ -323,6 +337,7 @@ def main() -> None:
             run_name=run_name,
             outputs_dir=cfg.paths.outputs,
         )
+    embedder.close()
 
     calls = [result.num_steps for result in results]
     print(format_summary_markdown(summary, title=f"{label} run: {run_name}"))

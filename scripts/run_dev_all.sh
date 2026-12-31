@@ -25,6 +25,7 @@ declare -A COMMAND=(
   [retry_on_reject]="scripts/08_run_agent.py --mode retry --numeric-only"
   [self_eval]="scripts/08_run_agent.py --mode self_eval --numeric-only"
   [voting]="scripts/08_run_agent.py --mode voting --numeric-only"
+  [hirec]="scripts/08_run_agent.py --mode hirec --numeric-only"
   [single_pass_slots_unchecked]="scripts/08_run_agent.py --mode single_pass --no-final-check --numeric-only"
   [closed_book]="scripts/06_run_extra_baselines.py --mode closed_book"
   [oracle]="scripts/06_run_extra_baselines.py --mode oracle"
@@ -36,7 +37,7 @@ declare -A COMMAND=(
   [vg_rag_t18_n1]="scripts/08_run_agent.py --mode vg_rag --numeric-only --max-steps 18 --candidates 1"
   [vg_rag_t9_n2]="scripts/08_run_agent.py --mode vg_rag --numeric-only --max-steps 9 --candidates 2"
 )
-ORDER=(vg_rag single_pass_slots react retry_on_reject self_eval voting
+ORDER=(vg_rag single_pass_slots react retry_on_reject self_eval voting hirec
   single_pass_slots_unchecked closed_book oracle single_pass single_pass_verified verify_loop)
 
 if [ "$#" -gt 0 ]; then NAMES=("$@"); else NAMES=("${ORDER[@]}"); fi

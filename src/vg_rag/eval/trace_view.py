@@ -14,7 +14,15 @@ from vg_rag.schemas import EvalSample, RAGResult
 from .selective import OUTCOME_MARKS, outcome
 
 # The loop's actions and the single letter each one is shown as.
-ACTION_MARKS = {"SEARCH": "S", "OPEN": "O", "PROPOSE": "P", "CALC": "C", "ANSWER": "A", "REFUSE": "X"}
+ACTION_MARKS = {
+    "SEARCH": "S",
+    "OPEN": "O",
+    "PROPOSE": "P",
+    "CALC": "C",
+    "ANSWER": "A",
+    "REFUSE": "X",
+    "HIREC": "H",
+}
 _PHI_AFTER = re.compile(r"phi (?:\d+\.\d+ -> )?(\d+\.\d+)")
 _END_WORDS = ("answered", "refused")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -109,3 +110,23 @@ class BGEM3Embedder:
             return_colbert_vecs=False,
         )
         return self._to_hybrid_vectors(output)
+
+    def close(self) -> None:
+        """Release worker pool and model weights explicitly before interpreter shutdown."""
+        if self._model is None:
+            return
+        stop_pool = getattr(self._model, "stop_self_pool", None)
+        if callable(stop_pool):
+            try:
+                stop_pool()
+            except Exception:
+                pass
+        self._model = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
