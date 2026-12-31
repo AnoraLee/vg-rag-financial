@@ -34,7 +34,7 @@ from vg_rag.agent import (
     vg_rag_config,
     vote,
 )
-from vg_rag.agent.loop import slots_trace
+from vg_rag.agent.loop import action_name, slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
 from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt
@@ -665,6 +665,52 @@ def test_invalid_actions_are_ignored_but_still_cost_a_step() -> None:
     assert result.verified is False
 
 
+def bare(slot: str, value: float, page: str, quote: str = QUOTE_D1) -> dict[str, Any]:
+    """A claim the way the LLM often writes it: complete, but without "action": "PROPOSE"."""
+    claim = propose(slot, value, page, quote)
+    del claim["action"]
+    return claim
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"slot": "s1", "value": 680, "quote": QUOTE_D1, "page": "P1"}, "PROPOSE"),
+        ({"slot": "s1", "value": 0}, "PROPOSE"),  # zero is a value
+        ({"slot": "s1"}, ""),  # a slot alone could be a CALC: not guessed
+        ({"value": 680}, ""),
+        ({"slot": "s1", "value": None}, ""),
+        ({"slots": ["s1"], "step": 2}, ""),  # the LLM repeating the state
+        ({"action": "search", "query": "q", "slot": "s1", "value": 1}, "SEARCH"),
+        ({"action": "CALC", "slot": "s3"}, "CALC"),
+    ],
+)
+def test_only_a_reply_with_a_slot_and_a_value_is_read_as_a_propose(
+    payload: dict[str, Any], expected: str
+) -> None:
+    assert action_name(payload) == expected
+
+
+def test_a_claim_written_without_an_action_is_recorded_like_a_propose() -> None:
+    pipeline, _ = react([SLOTS_ONE, SEARCH, bare("s1", 680, "P1"), {"action": "ANSWER"}])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q7b", tau=TAU)
+
+    assert result.steps[2].action_taken == "PROPOSE s1 = 680 tỷ (P1) -> recorded"
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
+
+
+def test_a_reply_without_an_action_and_without_a_value_is_still_ignored() -> None:
+    pipeline, _ = react([SLOTS_ONE, {"slot": "s1"}, {"slots": ["s1"], "step": 2}, {"action": "ANSWER"}])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q7c", tau=TAU)
+
+    actions = [step.action_taken for step in result.steps][1:]
+    assert actions[:2] == ["invalid action '': ignored", "invalid action '': ignored"]
+    assert result.verified is False
+
+
 def test_react_refuses_a_question_it_cannot_turn_into_slots() -> None:
     pipeline, _ = react([{"slots": []}, {"oops": 1}])
 
@@ -923,6 +969,26 @@ def test_a_reply_that_cannot_be_carried_out_is_not_a_candidate() -> None:
         "invalid action 'DANCE': ignored | phi 0.00 -> 0.00 | candidate 1 of 3",
         "refused (weak): s1: no claim was proposed",
     ]
+
+
+def test_vg_rag_judges_and_chooses_a_claim_written_without_an_action() -> None:
+    pipeline, _ = guided(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH, SEARCH,
+            SEARCH, bare("s1", 420, "P2", QUOTE_D2), bare("s1", 680, "P1"),
+        ]
+    )  # fmt: skip
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "g6b", tau=TAU)
+
+    actions = [step.action_taken for step in result.steps][1:]
+    # The claim from the parent-company page fails a check, the other passes all six: the
+    # verifier's verdict decides between them, exactly as for claims written with the action.
+    assert actions[1].startswith("PROPOSE s1 = 680 tỷ (P1) -> passed all checks")
+    assert actions[1].endswith("candidate 3 of 3")
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
 
 
 def test_a_verified_slot_keeps_its_claim() -> None:
