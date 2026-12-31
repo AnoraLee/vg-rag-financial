@@ -23,6 +23,8 @@ from vg_rag.eval.fixed_set import (
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "data" / "eval" / "fixed_sets" / "lofin_numeric_50.json"
+FB_MANIFEST = ROOT / "data" / "eval" / "fixed_sets" / "financebench_numeric.json"
+EVAL_DIR = ROOT / "data" / "eval"
 RAW_DIR = ROOT / "data" / "raw" / "lofin" / "hf"
 
 GROUPS = {
@@ -180,3 +182,21 @@ def test_committed_lofin_set_can_be_rebuilt_from_the_question_files() -> None:
     assert [sample["sample_id"] for sample in samples] == committed["question_ids"]
     larger, _ = select_lofin(RAW_DIR, 100)
     assert larger["question_ids"][:50] == committed["question_ids"]
+
+
+def test_committed_financebench_set_is_well_formed() -> None:
+    manifest = json.loads(FB_MANIFEST.read_text(encoding="utf-8"))
+    ids = manifest["question_ids"]
+    assert manifest["size"] == len(ids) == len(set(ids)) == 52
+    assert ids == sorted(ids)
+    assert manifest["dataset"] == "financebench"
+
+
+def test_committed_financebench_set_can_be_rebuilt_from_the_prepared_files() -> None:
+    inputs = [EVAL_DIR / "financebench_dev.jsonl", EVAL_DIR / "financebench_test.jsonl"]
+    if not all(path.exists() for path in inputs):
+        pytest.skip("the prepared FinanceBench files are not on this machine (data/eval/*.jsonl is git-ignored)")
+    committed = json.loads(FB_MANIFEST.read_text(encoding="utf-8"))
+    rebuilt, samples = merge_eval_files(inputs, "financebench_numeric")
+    assert rebuilt == committed
+    assert [sample["sample_id"] for sample in samples] == committed["question_ids"]
