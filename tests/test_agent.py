@@ -38,6 +38,7 @@ from vg_rag.agent.loop import slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
 from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt
+from vg_rag.agent.turns import reply_shape
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
 from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
 
@@ -1300,6 +1301,37 @@ def test_retry_on_reject_keeps_a_slot_that_already_passed() -> None:
     assert REJECTED + "s2: failed scope; s3: cannot be computed from its operands" in llm.prompts[2]
     assert "| consolidated | wanted unit: tỷ đồng -> verified: 680 tỷ" in llm.prompts[3]
     assert "the best claim failed scope" in llm.prompts[3]
+    # The reply shape of the second pass asks only for the slot that is still open.
+    shape = llm.prompts[3].split('{"claims": [')[1]
+    assert '{"slot": "s2", "value": <number>' in shape and '"slot": "s1"' not in shape
+
+
+def test_the_reading_prompt_spells_out_one_claim_line_for_every_open_slot() -> None:
+    pipeline, llm = single_pass([SLOTS_GROWTH, FROM_CONSOLIDATED])
+
+    pipeline.run(QUESTION, "t6b", tau=TAU)
+
+    prompt = llm.prompts[1]
+    assert prompt.count('{"claims": [') == 1
+    shape = prompt.split('{"claims": [')[1]
+    # One line for each lookup slot, in the order of the slot list; none for the derived slot.
+    assert shape.index('{"slot": "s1", "value": <number>') < shape.index('{"slot": "s2", "value": <number>')
+    assert '"slot": "s3"' not in shape
+    assert "Write one claim for EACH lookup slot" in prompt
+    assert reply_shape(["s1"]).count('"slot"') == 1
+
+
+def test_one_bare_claim_fills_one_slot_only() -> None:
+    """What qwen3:4b wrote before the reply shape was spelled out: one claim, no list."""
+    pipeline, _ = single_pass([SLOTS_GROWTH, propose("s1", 680, "P1")], final_check=False)
+
+    result = pipeline.run(QUESTION, "t6c", tau=TAU)
+
+    assert result.verified is False
+    assert actions(result)[-2:] == [
+        "PASS 1 | PROPOSE s1 = 680 tỷ (P1) -> recorded",
+        "refused (weak): s2: no claim was proposed",
+    ]
 
 
 def test_retry_on_reject_stays_inside_the_budget() -> None:
