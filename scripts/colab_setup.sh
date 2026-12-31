@@ -2,7 +2,7 @@
 # Set up a fresh Colab machine for the FinanceBench runs, in one command from the Terminal tab.
 #
 #   bash scripts/colab_setup.sh                    # a T4 machine: everything
-#   DEVICE=cpu bash scripts/colab_setup.sh         # a machine without a GPU (the index takes longer)
+#   DEVICE=cpu bash scripts/colab_setup.sh         # a machine without a GPU: see the note below
 #   SKIP_INDEX=1 bash scripts/colab_setup.sh       # no search index: enough for Closed-book and Oracle
 #
 # Steps: (1) the project's libraries, (2) Ollama, started with the context length of the LLM
@@ -11,6 +11,11 @@
 # check that the model is loaded with the configured context length.
 # A step whose result is already there is skipped, so the script can be run again after a
 # disconnect. It starts no run: its last lines print the command for that.
+#
+# Without a GPU the index of the 160 FinanceBench chunks takes about 45 minutes instead of
+# seconds, and one model call takes longer than the 120 s `timeout_seconds` of
+# configs/llm_ollama.yaml, so step 7 stops. Copy that file, raise `timeout_seconds` (900 was
+# enough on a 2-core Colab machine) and pass the copy as LLM_CONFIG.
 set -u
 
 LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama.yaml}
@@ -94,7 +99,8 @@ else
 fi
 
 step 7 "one test call"
-$PY scripts/09_check_llm.py --llm-config "$LLM_CONFIG" || fail "the test call failed"
+$PY scripts/09_check_llm.py --llm-config "$LLM_CONFIG" --strict ||
+  fail "a test call got no reply (see above). Without a GPU, raise timeout_seconds in a copy of $LLM_CONFIG and pass the copy as LLM_CONFIG"
 loaded=$(curl -sf "$OLLAMA_URL/api/ps" |
   python3 -c "import json,sys; m=json.load(sys.stdin).get('models',[]); print(m[0].get('context_length','') if m else '')")
 if [ "$loaded" != "$NUM_CTX" ]; then
