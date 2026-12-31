@@ -119,8 +119,7 @@ def main() -> None:
     )
     print(
         f"[14] needed the second call: {summary['needed_second_call']}; mean slots per question "
-        f"{summary['mean_slots']}; questions with a derived slot: {summary['with_derived_slot']}; "
-        f"answer id set by the program: {summary['answer_id_set_by_program']}"
+        f"{summary['mean_slots']}; questions with a derived slot: {summary['with_derived_slot']}"
     )
     if summary["rejection_reasons"]:
         reasons = ", ".join(f"{kind} {count}" for kind, count in summary["rejection_reasons"].items())

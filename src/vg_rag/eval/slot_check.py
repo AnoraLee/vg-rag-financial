@@ -56,7 +56,7 @@ def judge(decomposition: Decomposition | None, gold: set[str]) -> dict[str, Any]
     """
     if decomposition is None:
         return {"status": "no_slots", "slots": 0, "lookup_slots": 0, "derived_slots": 0,
-                "companies": [], "periods": [], "answer_repaired": False}
+                "companies": [], "periods": []}
     lookups = [slot for slot in decomposition.slots if not slot.is_derived]
     companies = sorted({slot.ticker for slot in lookups})
     if not gold:
@@ -72,7 +72,6 @@ def judge(decomposition: Decomposition | None, gold: set[str]) -> dict[str, Any]
         "derived_slots": len(decomposition.slots) - len(lookups),
         "companies": companies,
         "periods": sorted({slot.period or "" for slot in lookups}),
-        "answer_repaired": decomposition.answer_repaired,
     }
 
 
@@ -91,6 +90,5 @@ def summarise(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "needed_second_call": sum(1 for row in with_slots if row.get("calls", 1) > 1),
         "mean_slots": round(sum(row["slots"] for row in with_slots) / len(with_slots), 2) if with_slots else 0.0,
         "with_derived_slot": sum(1 for row in with_slots if row["derived_slots"]),
-        "answer_id_set_by_program": sum(1 for row in with_slots if row.get("answer_repaired")),
         "rejection_reasons": dict(kinds.most_common()),
     }

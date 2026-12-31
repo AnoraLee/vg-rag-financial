@@ -37,7 +37,7 @@ from vg_rag.agent import (
 from vg_rag.agent.loop import slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
-from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt, final_figures
+from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
 from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
 
@@ -285,7 +285,7 @@ def test_slots_get_the_catalogue_spelling_and_default_scope() -> None:
         ({"slots": [S1, {"id": "s2", "formula": "s1 / s9"}]}, "undeclared ids"),
         ({"slots": [S1, {"id": "s2", "formula": "s1 / s2"}]}, "refers back to itself"),
         ({"slots": [S1, {"id": "s2", "formula": "s1 +* 2"}]}, "cannot be evaluated"),
-        ({"slots": [S1, S2], "answer": "s7"}, "not a declared slot id"),
+        ({"slots": [S1], "answer": "s7"}, "not a declared slot id"),
         ({"slots": [S1, S1]}, "repeated"),
     ],
 )
@@ -296,29 +296,23 @@ def test_bad_slot_output_is_rejected_by_the_program(payload: dict[str, Any], exp
     assert any(expected in problem for problem in problems), problems
 
 
-def test_an_unknown_answer_id_becomes_the_one_final_figure() -> None:
-    # The model copies "s4" from the worked example into a list that ends at s3.
+def test_an_unknown_answer_id_is_never_replaced_by_the_program() -> None:
+    # The model copies "s4" from a worked example into a list that ends at s3. Only one
+    # figure of that list feeds no formula, but the program still does not pick it.
     decomposition, problems = parse_decomposition(
         {"slots": [S1, S2, S3], "answer": "s4"}, ["ABC"]
     )
 
-    assert problems == []
-    assert decomposition is not None
-    assert decomposition.answer_slot == "s3"
-    assert decomposition.answer_repaired is True
+    assert decomposition is None
+    assert len(problems) == 1 and "not a declared slot id" in problems[0]
 
-    # A list of one figure has one final figure.
-    single, _ = parse_decomposition({"slots": [S1], "answer": "s4"}, ["ABC"])
-    assert single is not None
-    assert (single.answer_slot, single.answer_repaired) == ("s1", True)
-
-    # An id that is in the list is kept, also when it is not the final figure.
+    # An id that is in the list is kept, also when it is not the last figure.
     kept, _ = parse_decomposition({"slots": [S1, S2, S3], "answer": "s1"}, ["ABC"])
-    assert kept is not None
-    assert (kept.answer_slot, kept.answer_repaired) == ("s1", False)
+    assert kept is not None and kept.answer_slot == "s1"
 
 
-def test_an_unknown_answer_id_is_rejected_when_the_final_figure_is_not_unique() -> None:
+def test_the_message_for_an_unknown_answer_id_names_the_missing_formula() -> None:
+    # Seen with qwen3:4b on a growth-rate question: two yearly figures and no formula.
     decomposition, problems = parse_decomposition({"slots": [S1, S2], "answer": "s4"}, ["ABC"])
 
     assert decomposition is None
@@ -329,15 +323,10 @@ def test_an_unknown_answer_id_is_rejected_when_the_final_figure_is_not_unique() 
     assert 'set "answer" to "s3"' in problems[0]
 
 
-def test_final_figures_are_the_ids_no_formula_uses() -> None:
+def test_the_slot_trace_ends_with_the_answer_id() -> None:
     growth, _ = parse_decomposition(SLOTS_GROWTH, ["ABC"])
     assert growth is not None
-    assert final_figures(growth.by_id()) == ["s3"]
     assert slots_trace(growth).action_taken.endswith("answer=s3")
-
-    repaired, _ = parse_decomposition({"slots": [S1, S2, S3], "answer": "s4"}, ["ABC"])
-    assert repaired is not None
-    assert "answer=s3 (set by the program" in slots_trace(repaired).action_taken
 
 
 def test_every_worked_example_of_the_prompt_passes_the_program_check() -> None:
@@ -347,7 +336,7 @@ def test_every_worked_example_of_the_prompt_passes_the_program_check() -> None:
     for payload in shown:
         decomposition, problems = parse_decomposition(payload, ["ABC"])
         assert problems == []
-        assert decomposition is not None and decomposition.answer_repaired is False
+        assert decomposition is not None
     # The third example is a change between two years: two lookups and one formula.
     change, _ = parse_decomposition(shown[2], ["ABC"])
     assert change is not None

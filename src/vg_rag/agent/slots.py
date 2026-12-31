@@ -3,9 +3,8 @@
 A slot is one figure the question needs. A lookup slot is (metric, ticker, period, scope)
 and is read from a report. A derived slot is a formula over other slots and is computed
 by the program, never by the model. If the model's output does not pass the checks after
-two tries, the system refuses instead of guessing what the question means. One thing the
-program settles itself: when the model names an answer id that is not in its list and the
-list has exactly one final figure, that figure is the answer.
+two tries, the system refuses instead of guessing what the question means. The program
+only accepts or rejects what the model wrote; it never fills in a slot or an answer id.
 """
 
 from __future__ import annotations
@@ -37,18 +36,9 @@ class Decomposition(BaseModel):
 
     slots: list[Slot]
     answer_slot: str
-    # True when the model named an id that is not in its list and the program took the one
-    # final figure of the list instead (see `final_figures`).
-    answer_repaired: bool = False
 
     def by_id(self) -> dict[str, Slot]:
         return {slot.slot_id: slot for slot in self.slots}
-
-
-def final_figures(slots: dict[str, Slot]) -> list[str]:
-    """The ids that no formula of the list uses: the figures nothing else is computed from."""
-    used = {operand for slot in slots.values() for operand in slot.operands}
-    return [slot_id for slot_id in slots if slot_id not in used]
 
 
 def label_key(label: str) -> str:
@@ -224,36 +214,23 @@ def parse_decomposition(
         problems.append("at least one lookup slot is needed")
 
     answer = _text(payload, "answer") or (list(slots)[-1] if slots else "")
-    answer_repaired = False
     if slots and answer not in slots:
-        # The model often copies the answer id of the worked example ("s4") into a list that
-        # has fewer figures. When exactly one figure of the list feeds no formula, that figure
-        # is the final one and the program takes it. With several such figures the question's
-        # final figure is not determined, and the reply is rejected as before.
-        final = final_figures(slots)
-        if len(final) == 1:
-            answer, answer_repaired = final[0], True
-        else:
-            # Seen with qwen3:4b: two lookup figures, no formula, and the example's "s4" as
-            # the answer. The message names the missing step and the id to give it.
-            new_id = next(f"s{n}" for n in range(1, MAX_SLOTS + 2) if f"s{n}" not in slots)
-            problems.append(
-                f'"answer" {answer!r} is not a declared slot id: your list only has '
-                f'{", ".join(slots)}. If the question asks for a figure computed from them '
-                '(a change, a growth rate, a ratio, a sum, an average), add it to "slots" as '
-                f'{{"id": "{new_id}", "formula": "...", "unit": ...}} and set "answer" to '
-                f'"{new_id}". Otherwise set "answer" to the id in your list that the question '
-                "asks for"
-            )
+        # Seen with qwen3:4b: two lookup figures, no formula, and the example's "s4" as the
+        # answer. The message names the missing step and the id to give it. The program does
+        # not choose an answer id itself.
+        new_id = next(f"s{n}" for n in range(1, MAX_SLOTS + 2) if f"s{n}" not in slots)
+        problems.append(
+            f'"answer" {answer!r} is not a declared slot id: your list only has '
+            f'{", ".join(slots)}. If the question asks for a figure computed from them '
+            '(a change, a growth rate, a ratio, a sum, an average), add it to "slots" as '
+            f'{{"id": "{new_id}", "formula": "...", "unit": ...}} and set "answer" to '
+            f'"{new_id}". Otherwise set "answer" to the id in your list that the question '
+            "asks for"
+        )
 
     if problems:
         return None, problems
-    return (
-        Decomposition(
-            slots=list(slots.values()), answer_slot=answer, answer_repaired=answer_repaired
-        ),
-        [],
-    )
+    return Decomposition(slots=list(slots.values()), answer_slot=answer), []
 
 
 def decompose(
