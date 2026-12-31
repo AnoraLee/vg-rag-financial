@@ -14,6 +14,7 @@ is already on disk or arrives on standard input.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import tarfile
@@ -137,10 +138,37 @@ def clean_page_text(text: str) -> str:
     return _BLANK_RUN_RE.sub("\n\n", text).strip()
 
 
+def load_company_names(path: str | Path) -> dict[str, str]:
+    """Ticker -> the label the corpus gives that company, from a JSON file with a "names" object.
+
+    LOFin names a document by its ticker (`CMCSA_2015_10K`), while its questions write the
+    company's name ("Comcast"). The slot step must pick the company from the list of labels in
+    the corpus, so the label has to be something the question's wording can be matched to.
+    Two tickers may not share a label: their documents would count as one company.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    raw = data.get("names", data)
+    names = {str(ticker): " ".join(str(name).split()) for ticker, name in raw.items()}
+    names = {ticker: name for ticker, name in names.items() if name}
+    seen: dict[str, str] = {}
+    for ticker, name in names.items():
+        key = re.sub(r"[^0-9a-z]", "", name.casefold())
+        if key in seen:
+            raise ValueError(f"{seen[key]} and {ticker} share the label {name!r}")
+        seen[key] = ticker
+    return names
+
+
 def page_chunks(
-    document: LofinDocument, page_texts: Sequence[str], scope: str = LOFIN_SCOPE
+    document: LofinDocument,
+    page_texts: Sequence[str],
+    scope: str = LOFIN_SCOPE,
+    company: str | None = None,
 ) -> list[DocumentChunk]:
-    """One chunk per page that has text. Page i of the PDF keeps the number i (from 0)."""
+    """One chunk per page that has text. Page i of the PDF keeps the number i (from 0).
+
+    `company` is the label the page carries for its company; without one it is the ticker.
+    """
     chunks: list[DocumentChunk] = []
     for page, raw in enumerate(page_texts):
         text = clean_page_text(raw)
@@ -149,7 +177,7 @@ def page_chunks(
         base = ChunkMetadata(
             dataset=LOFIN_DATASET,
             doc_id=document.name,
-            company=document.ticker,
+            company=company or document.ticker,
             year=document.year,
             period=document.period,
             scope=scope,
@@ -170,14 +198,21 @@ def page_chunks(
 
 
 def build_corpus(
-    pdf_root: str | Path, doc_names: Iterable[str]
+    pdf_root: str | Path,
+    doc_names: Iterable[str],
+    company_names: Mapping[str, str] | None = None,
 ) -> tuple[list[DocumentChunk], dict[str, Any]]:
-    """Read the PDFs of `doc_names` under `pdf_root` into page chunks, with a report."""
+    """Read the PDFs of `doc_names` under `pdf_root` into page chunks, with a report.
+
+    `company_names` maps a ticker to the label its pages carry (see `load_company_names`).
+    """
     found, missing = locate_pdfs(pdf_root, doc_names)
+    company_names = company_names or {}
     chunks: list[DocumentChunk] = []
     documents: list[dict[str, Any]] = []
     unreadable: dict[str, str] = {}
     readers: set[str] = set()
+    tickers: set[str] = set()
     for name in sorted(found):
         try:
             texts, reader = read_pdf_pages(found[name])
@@ -185,7 +220,9 @@ def build_corpus(
             unreadable[name] = f"{type(error).__name__}: {error}"
             continue
         readers.add(reader)
-        doc_chunks = page_chunks(parse_doc_name(name), texts)
+        document = parse_doc_name(name)
+        tickers.add(document.ticker)
+        doc_chunks = page_chunks(document, texts, company=company_names.get(document.ticker))
         chunks.extend(doc_chunks)
         documents.append(
             {
@@ -204,6 +241,8 @@ def build_corpus(
         "documents_unreadable": unreadable,
         "pages": sum(item["pages"] for item in documents),
         "pages_with_text": len(chunks),
+        "tickers": len(tickers),
+        "tickers_without_company_name": sorted(tickers - set(company_names)),
         "documents": documents,
     }
     return chunks, report

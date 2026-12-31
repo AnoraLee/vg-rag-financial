@@ -10,7 +10,8 @@
     #    gold evidence pages of the question set are there.
     python scripts/13_build_lofin_corpus.py build \
         --manifest data/eval/fixed_sets/lofin_numeric_50.json \
-        --eval-file data/eval/lofin_numeric_50.jsonl
+        --eval-file data/eval/lofin_numeric_50.jsonl \
+        --company-names data/eval/fixed_sets/lofin_company_names.json
 
     # 3. Index and run, with the LOFin base config (its own index name):
     python scripts/02_build_index.py --dataset lofin --base-config configs/base_lofin.yaml --recreate
@@ -18,8 +19,10 @@
         --eval-file data/eval/lofin_numeric_50.jsonl --base-config configs/base_lofin.yaml \
         --run-name lofin50_vg_rag
 
-One PDF page is one chunk, numbered from 0 as in LOFin's gold evidence. Reading PDFs needs
-PyMuPDF (pip install pymupdf). The PDFs, the chunks and the report stay out of git.
+One PDF page is one chunk, numbered from 0 as in LOFin's gold evidence. With --company-names a
+page carries its company's name instead of the ticker, because the questions write the name.
+Reading PDFs needs PyMuPDF (pip install pymupdf). The PDFs, the chunks and the report stay out
+of git.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from vg_rag.ingestion.lofin_corpus import (  # noqa: E402
     build_corpus,
     evidence_report,
     extract_wanted,
+    load_company_names,
     page_lengths,
 )
 
@@ -65,7 +69,8 @@ def run_extract(args: argparse.Namespace) -> int:
 
 def run_build(args: argparse.Namespace) -> int:
     wanted = wanted_documents(args)
-    chunks, report = build_corpus(args.pdf_root, wanted)
+    names = load_company_names(args.company_names) if args.company_names else {}
+    chunks, report = build_corpus(args.pdf_root, wanted, names)
     report["page_lengths"] = page_lengths(chunks, OPEN_CHARS)
     print(
         f"[13] read {report['documents_read']} of {report['documents_wanted']} documents with "
@@ -79,6 +84,12 @@ def run_build(args: argparse.Namespace) -> int:
             f"longest {lengths['longest']}; {lengths['longer_than_limit']} pages are longer than "
             f"the {OPEN_CHARS} that OPEN shows"
         )
+    unnamed = report["tickers_without_company_name"]
+    print(
+        f"[13] company labels: {report['tickers'] - len(unnamed)} of {report['tickers']} tickers "
+        f"carry a company name"
+        + (f"; these keep their ticker: {', '.join(unnamed)}" if unnamed and names else "")
+    )
     for name in report["documents_missing"]:
         print(f"[13] no PDF for {name}")
     for name, reason in report["documents_unreadable"].items():
@@ -129,6 +140,11 @@ def main() -> None:
     build.add_argument("--manifest", default=None, help="Fixed-set manifest listing the documents.")
     build.add_argument("--all-documents", action="store_true", help="Use every PDF under --pdf-root.")
     build.add_argument("--eval-file", default=None, help="Questions whose gold evidence pages to check.")
+    build.add_argument(
+        "--company-names",
+        default=None,
+        help='JSON file with a "names" object: ticker -> the company label its pages carry.',
+    )
     build.add_argument("--out", default="data/processed/lofin_chunks.jsonl")
     build.add_argument("--allow-missing", action="store_true", help="Exit 0 even when documents are missing.")
     build.set_defaults(run=run_build)

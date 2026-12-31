@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import tarfile
 import zipfile
 from datetime import date
@@ -22,6 +23,7 @@ from vg_rag.ingestion.lofin_corpus import (
     clean_page_text,
     evidence_report,
     extract_wanted,
+    load_company_names,
     locate_pdfs,
     page_chunks,
     page_lengths,
@@ -217,6 +219,51 @@ def test_build_corpus_reads_what_is_there_and_reports_what_is_not(tmp_path: Path
     assert report["documents_missing"] == ["GONE_2014_10K"]
     assert list(report["documents_unreadable"]) == ["BAD_2014_10K"]
     assert (report["pages"], report["pages_with_text"]) == (4, 3)
+
+
+# --- company labels ----------------------------------------------------------------------
+
+
+def test_a_page_carries_the_company_name_when_one_is_given() -> None:
+    document = parse_doc_name("CMCSA_2015_10K")
+    assert page_chunks(document, [COVER])[0].metadata.company == "CMCSA"
+    named = page_chunks(document, [COVER, INCOME], company="Comcast")[1]
+    assert named.metadata.company == "Comcast"
+    # The document is still named by its ticker, so the gold evidence ids do not change.
+    assert (named.metadata.doc_id, named.chunk_id) == ("CMCSA_2015_10K", "CMCSA_2015_10K_1")
+    page = page_from_chunk(named, number_locale="en", default_scope="consolidated")
+    assert fits_slot(Slot(slot_id="s1", metric="net income", ticker="Comcast", period="2015"), page)
+    assert not fits_slot(Slot(slot_id="s1", metric="net income", ticker="CMCSA", period="2015"), page)
+
+
+def test_company_names_file_is_read_and_two_tickers_may_not_share_a_label(tmp_path: Path) -> None:
+    path = tmp_path / "names.json"
+    path.write_text(json.dumps({"names": {"CMCSA": " Comcast ", "KO": "Coca-Cola", "X": ""}}), encoding="utf-8")
+    assert load_company_names(path) == {"CMCSA": "Comcast", "KO": "Coca-Cola"}
+    path.write_text(json.dumps({"names": {"KO": "Coca-Cola", "COKE": "coca cola"}}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_company_names(path)
+
+
+def test_the_company_names_of_the_fixed_set_cover_every_ticker_in_it() -> None:
+    fixed_sets = ROOT / "data" / "eval" / "fixed_sets"
+    names = load_company_names(fixed_sets / "lofin_company_names.json")
+    documents = json.loads((fixed_sets / "lofin_numeric_50.json").read_text(encoding="utf-8"))["documents"]
+    tickers = {parse_doc_name(name).ticker for name in documents}
+    assert tickers <= set(names)
+    assert names["COR"] == "AmerisourceBergen"  # the name its 2005 document carries
+
+
+@needs_pdf_reader
+def test_build_corpus_labels_pages_with_company_names_and_reports_the_rest(tmp_path: Path) -> None:
+    write_pdf(tmp_path, "CMCSA_2015_10K.pdf", [COVER])
+    write_pdf(tmp_path, "ZZZ_2015_10K.pdf", [COVER])
+    chunks, report = build_corpus(tmp_path, ["CMCSA_2015_10K", "ZZZ_2015_10K"], {"CMCSA": "Comcast"})
+    assert {chunk.metadata.doc_id: chunk.metadata.company for chunk in chunks} == {
+        "CMCSA_2015_10K": "Comcast",
+        "ZZZ_2015_10K": "ZZZ",
+    }
+    assert (report["tickers"], report["tickers_without_company_name"]) == (2, ["ZZZ"])
 
 
 # --- evidence pages ----------------------------------------------------------------------
