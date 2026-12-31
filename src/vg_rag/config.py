@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,11 +18,11 @@ class EnvSettings(BaseSettings):
 
     LLM_BASE_URL: str = "http://localhost:11434/v1"
     LLM_API_KEY: str = "ollama"
-    LLM_MODEL: str = "qwen3:4b"
+    LLM_MODEL: str = ""
 
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_MODEL: str = ""
 
     HF_TOKEN: str = ""
     EMBEDDER_DEVICE: str = "cpu"
@@ -131,11 +132,17 @@ def load_config(
     llm_cfg = LLMConfig(**llm_data)
     if llm_cfg.provider == "ollama":
         llm_cfg.base_url = env.LLM_BASE_URL or llm_cfg.base_url
-        llm_cfg.model = env.LLM_MODEL or llm_cfg.model
+        runtime_model = os.environ.get("LLM_MODEL", "").strip()
+        is_default_yaml = Path(llm_config_path).name == "llm_ollama.yaml"
+        if runtime_model:
+            llm_cfg.model = runtime_model
+        elif is_default_yaml and env.LLM_MODEL:
+            llm_cfg.model = env.LLM_MODEL
         llm_cfg.api_key = env.LLM_API_KEY or "ollama"
     elif llm_cfg.provider == "gemini":
         llm_cfg.base_url = env.GEMINI_BASE_URL or llm_cfg.base_url
-        llm_cfg.model = env.GEMINI_MODEL or llm_cfg.model
+        runtime_gemini = os.environ.get("GEMINI_MODEL", "").strip()
+        llm_cfg.model = runtime_gemini or env.GEMINI_MODEL or llm_cfg.model
         llm_cfg.api_key = env.GEMINI_API_KEY
     else:
         llm_cfg.api_key = getattr(env, llm_cfg.api_key_env, "") or ""

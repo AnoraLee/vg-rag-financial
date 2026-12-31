@@ -189,13 +189,42 @@ class OpenAICompatibleLLMClient:
         try:
             response = self._call_with_backoff(kwargs)
         except openai.BadRequestError:
-            if not json_mode:
-                raise
-            kwargs.pop("response_format", None)
-            try:
-                response = self._call_with_backoff(kwargs)
-            except (openai.InternalServerError, openai.APITimeoutError):
-                return ""
+            # Non-thinking Ollama models (e.g. gemma3, llama3.2, qwen2.5) may reject
+            # `think: false` or `reasoning_effort`. Strip those first while keeping JSON mode.
+            stripped_thinking = False
+            if "reasoning_effort" in kwargs:
+                kwargs.pop("reasoning_effort", None)
+                stripped_thinking = True
+            if isinstance(kwargs.get("extra_body"), dict) and "think" in kwargs["extra_body"]:
+                eb = dict(kwargs["extra_body"])
+                eb.pop("think", None)
+                if eb:
+                    kwargs["extra_body"] = eb
+                else:
+                    kwargs.pop("extra_body", None)
+                stripped_thinking = True
+
+            if stripped_thinking:
+                try:
+                    response = self._call_with_backoff(kwargs)
+                except openai.BadRequestError:
+                    if not json_mode:
+                        raise
+                    kwargs.pop("response_format", None)
+                    try:
+                        response = self._call_with_backoff(kwargs)
+                    except (openai.InternalServerError, openai.APITimeoutError):
+                        return ""
+                except (openai.InternalServerError, openai.APITimeoutError):
+                    return ""
+            else:
+                if not json_mode:
+                    raise
+                kwargs.pop("response_format", None)
+                try:
+                    response = self._call_with_backoff(kwargs)
+                except (openai.InternalServerError, openai.APITimeoutError):
+                    return ""
         except (openai.InternalServerError, openai.APITimeoutError):
             # Retry once with higher temperature and shorter output budget to break repetition loops.
             retry_kwargs = dict(kwargs)
