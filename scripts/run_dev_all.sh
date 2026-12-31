@@ -13,6 +13,13 @@
 # every numeric question ended; at the end comes the table of all dev runs. A run that fails does not stop the
 # rest. A run that was cut off continues where it stopped when started again; to run it from
 # scratch (after a code change), delete its outputs/runs/dev_<name>.jsonl first.
+#
+# A machine that is taken away takes outputs/ with it. With SAVE_DIR set to a folder that
+# outlives the machine (for example one on a mounted Google Drive), each run's results,
+# report and log are copied there every two minutes and when the run ends, and a run found
+# in SAVE_DIR but not on this machine is copied back before it starts and then continues:
+#   SAVE_DIR=/content/drive/MyDrive/vg_rag_runs bash scripts/run_dev_all.sh vg_rag react
+# After a code change, delete the run's file in SAVE_DIR/runs as well.
 set -u
 
 DATASET=${DATASET:-financebench}
@@ -20,6 +27,34 @@ EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_dev.jsonl}
 LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama.yaml}
 BASE_CONFIG=${BASE_CONFIG:-configs/base.yaml}  # configs/base_lofin.yaml for the LOFin index
 PREFIX=${PREFIX:-dev}  # run names are <PREFIX>_<name>; use another prefix for a variant
+SAVE_DIR=${SAVE_DIR:-}  # a folder outside this machine; empty: keep results here only
+SAVE_EVERY=${SAVE_EVERY:-120}  # seconds between two copies while a run is going
+
+save_run() {  # copy what a run has written so far
+  [ -n "$SAVE_DIR" ] || return 0
+  local run=$1 src="outputs/runs/$1.jsonl"
+  mkdir -p "$SAVE_DIR/runs" "$SAVE_DIR/reports" "$SAVE_DIR/logs" || return 0
+  if [ -f "$src" ]; then
+    # Only whole lines: the last line may be half written at this moment. The copy is
+    # written under another name first, so the saved file is never a half copy either.
+    head -n "$(($(wc -l < "$src")))" "$src" > "$SAVE_DIR/runs/$run.jsonl.part" &&
+      mv -f "$SAVE_DIR/runs/$run.jsonl.part" "$SAVE_DIR/runs/$run.jsonl"
+  fi
+  [ -f "outputs/reports/$run.json" ] && cp -f "outputs/reports/$run.json" "$SAVE_DIR/reports/"
+  [ -f "outputs/logs/$run.log" ] && cp -f "outputs/logs/$run.log" "$SAVE_DIR/logs/"
+  return 0
+}
+
+restore_run() {  # bring back a run that was saved from a machine that is gone
+  [ -n "$SAVE_DIR" ] || return 0
+  local run=$1
+  [ -f "outputs/runs/$run.jsonl" ] && return 0
+  [ -f "$SAVE_DIR/runs/$run.jsonl" ] || return 0
+  mkdir -p outputs/runs outputs/reports
+  cp "$SAVE_DIR/runs/$run.jsonl" outputs/runs/
+  [ -f "$SAVE_DIR/reports/$run.json" ] && cp "$SAVE_DIR/reports/$run.json" outputs/reports/
+  echo "    restored $(($(wc -l < "outputs/runs/$run.jsonl"))) finished questions of $run from $SAVE_DIR"
+}
 
 declare -A COMMAND=(
   [vg_rag]="scripts/08_run_agent.py --mode vg_rag --numeric-only"
@@ -52,18 +87,31 @@ fi
 mkdir -p outputs/logs
 echo "question file: $EVAL_FILE ($(wc -l < "$EVAL_FILE") questions) | base config: $BASE_CONFIG | LLM config: $LLM_CONFIG"
 echo "run names: ${PREFIX}_<name> | quote check: ${VG_QUOTE_MATCH:-exact}"
+[ -n "$SAVE_DIR" ] && echo "results are also copied to: $SAVE_DIR (every ${SAVE_EVERY}s)"
 for name in "${NAMES[@]}"; do
   if [ -z "${COMMAND[$name]:-}" ]; then
     echo "unknown configuration: $name"
     continue
   fi
   log="outputs/logs/${PREFIX}_${name}.log"
+  restore_run "${PREFIX}_${name}"
   echo "[$(date +%H:%M:%S)] start ${name}"
+  keeper=""
+  if [ -n "$SAVE_DIR" ]; then
+    (while sleep "$SAVE_EVERY"; do save_run "${PREFIX}_${name}"; done) &
+    keeper=$!
+  fi
   # The command is split into words on purpose.
   # shellcheck disable=SC2086
   uv run python ${COMMAND[$name]} --dataset "$DATASET" --eval-file "$EVAL_FILE" \
     --base-config "$BASE_CONFIG" --llm-config "$LLM_CONFIG" --run-name "${PREFIX}_${name}" > "$log" 2>&1
-  echo "[$(date +%H:%M:%S)] done  ${name} (exit $?)"
+  status=$?
+  if [ -n "$keeper" ]; then
+    kill "$keeper" 2> /dev/null
+    wait "$keeper" 2> /dev/null
+  fi
+  save_run "${PREFIX}_${name}"
+  echo "[$(date +%H:%M:%S)] done  ${name} (exit $status)"
   grep -E "Total samples|Numerical Accuracy|Avg Steps|Avg Latency" "$log" | sed 's/^/    /'
   # One mark per numeric question, in file order: C correct, W wrong, R refused. Printed now
   # so the outcome of every question is on screen even if the machine is lost later.
