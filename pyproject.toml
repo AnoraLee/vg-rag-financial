@@ -13,6 +13,9 @@ dependencies = [
     "tqdm>=4.70.2",
 ]
 
+[project.scripts]
+vg-rag = "vg_rag.cli:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -37,3 +40,43 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
+
+[tool.vg_rag]
+default_dataset = "financebench"
+default_split = "dev"
+default_llm = "ollama"
+default_suite = [
+    "vg_rag",
+    "single_pass_slots",
+    "react",
+    "retry_on_reject",
+    "self_eval",
+    "voting",
+    "single_pass_slots_unchecked",
+    "closed_book",
+    "oracle",
+    "baseline",
+    "single_pass_verified",
+    "verify_loop",
+]
+
+[tool.vg_rag.llm_configs]
+ollama = "configs/llm_ollama.yaml"
+gemini = "configs/llm_gemini.yaml"
+
+[tool.vg_rag.presets]
+vg_rag = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only"] }
+react = { script = "08_run_agent.py", args = ["--mode", "react", "--numeric-only"] }
+retry_on_reject = { script = "08_run_agent.py", args = ["--mode", "retry", "--numeric-only"] }
+self_eval = { script = "08_run_agent.py", args = ["--mode", "self_eval", "--numeric-only"] }
+voting = { script = "08_run_agent.py", args = ["--mode", "voting", "--numeric-only"] }
+single_pass_slots = { script = "08_run_agent.py", args = ["--mode", "single_pass", "--numeric-only"] }
+single_pass_slots_unchecked = { script = "08_run_agent.py", args = ["--mode", "single_pass", "--no-final-check", "--numeric-only"] }
+vg_rag_t18_n1 = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only", "--max-steps", "18", "--candidates", "1"] }
+vg_rag_t9_n2 = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only", "--max-steps", "9", "--candidates", "2"] }
+closed_book = { script = "06_run_extra_baselines.py", args = ["--mode", "closed_book"] }
+oracle = { script = "06_run_extra_baselines.py", args = ["--mode", "oracle"] }
+baseline = { script = "03_run_baseline.py", args = [] }
+multistep = { script = "04_run_vg_rag.py", args = ["--mode", "multistep"] }
+verify_loop = { script = "04_run_vg_rag.py", args = ["--mode", "vg_rag"] }
+single_pass_verified = { script = "04_run_vg_rag.py", args = ["--experiment-config", "configs/experiments/single_pass_verified.yaml"] }

@@ -21,7 +21,7 @@ class EnvSettings(BaseSettings):
 
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     HF_TOKEN: str = ""
     EMBEDDER_DEVICE: str = "cpu"

@@ -8,8 +8,8 @@ question date, or of a document with no known publication date, is never returne
 from __future__ import annotations
 
 import re
-from datetime import date
 from collections.abc import Iterable
+from datetime import date
 from typing import TYPE_CHECKING, Protocol
 
 from vg_rag.schemas import DocumentChunk, RetrievalFilter

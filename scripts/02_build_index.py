@@ -38,7 +38,8 @@ def main() -> None:
     )
     if not chunks_path.exists():
         raise FileNotFoundError(
-            f"Chunks file not found: {chunks_path}. Run scripts/01_download_datasets.py first."
+            f"Chunks file not found: {chunks_path}. "
+            "Run scripts/00_crawl_raw_data.py and scripts/01_clean_and_prepare_data.py first."
         )
 
     if "cuda" in device.lower():

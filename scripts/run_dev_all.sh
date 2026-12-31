@@ -15,7 +15,7 @@ set -u
 
 DATASET=${DATASET:-financebench}
 EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_dev.jsonl}
-LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama_t0.yaml}
+LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama.yaml}
 PREFIX=${PREFIX:-dev}  # run names are <PREFIX>_<name>; use another prefix for a variant
 
 declare -A COMMAND=(

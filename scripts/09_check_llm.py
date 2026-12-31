@@ -11,7 +11,7 @@ The run scripts only show the model's final text. This check shows what lies beh
 The request is built the same way as `OpenAICompatibleLLMClient.generate` builds it.
 
 Usage:
-    uv run python scripts/09_check_llm.py --llm-config configs/llm_ollama_t0.yaml
+    uv run python scripts/09_check_llm.py --llm-config configs/llm_ollama.yaml
 """
 
 from __future__ import annotations
