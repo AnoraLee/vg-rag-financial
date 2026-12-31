@@ -52,6 +52,7 @@ default_suite = [
     "retry_on_reject",
     "self_eval",
     "voting",
+    "hirec",
     "single_pass_slots_unchecked",
     "closed_book",
     "oracle",
@@ -70,6 +71,7 @@ react = { script = "08_run_agent.py", args = ["--mode", "react", "--numeric-only
 retry_on_reject = { script = "08_run_agent.py", args = ["--mode", "retry", "--numeric-only"] }
 self_eval = { script = "08_run_agent.py", args = ["--mode", "self_eval", "--numeric-only"] }
 voting = { script = "08_run_agent.py", args = ["--mode", "voting", "--numeric-only"] }
+hirec = { script = "08_run_agent.py", args = ["--mode", "hirec", "--numeric-only"] }
 single_pass_slots = { script = "08_run_agent.py", args = ["--mode", "single_pass", "--numeric-only"] }
 single_pass_slots_unchecked = { script = "08_run_agent.py", args = ["--mode", "single_pass", "--no-final-check", "--numeric-only"] }
 vg_rag_t18_n1 = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only", "--max-steps", "18", "--candidates", "1"] }

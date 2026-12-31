@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import tomllib
@@ -81,9 +82,14 @@ def build_preset_command(
     return cmd
 
 
-def _exec(cmd: list[str], cwd: Path) -> int:
-    print(f"$ {' '.join(cmd)}", flush=True)
-    return subprocess.run(cmd, cwd=cwd, check=False).returncode
+def _exec(cmd: list[str], cwd: Path, model_override: str | None = None) -> int:
+    env = None
+    if model_override:
+        env = {**os.environ, "LLM_MODEL": model_override}
+        print(f"$ LLM_MODEL={model_override} {' '.join(cmd)}", flush=True)
+    else:
+        print(f"$ {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd, cwd=cwd, env=env, check=False).returncode
 
 
 def _cmd_prepare(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> int:
@@ -148,7 +154,7 @@ def _cmd_check_llm(args: argparse.Namespace, settings: dict[str, Any], root: Pat
         "--llm-config",
         llm_cfg,
     ]
-    return _exec(cmd, root)
+    return _exec(cmd, root, model_override=args.model)
 
 
 def _cmd_run(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> int:
@@ -195,7 +201,7 @@ def _cmd_run(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> 
             limit=args.limit,
             extra_args=extra,
         )
-        rc = _exec(cmd, root)
+        rc = _exec(cmd, root, model_override=args.model)
         if rc == 0:
             run_file = root / "outputs" / "runs" / f"{run_name}.jsonl"
             if run_file.is_file():
@@ -316,6 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_chk = sub.add_parser("check-llm", help="Verify LLM endpoint, JSON mode, and loaded context length.")
     p_chk.add_argument("--llm", default=None, help="Alias in pyproject.toml (ollama, gemini) or YAML path.")
+    p_chk.add_argument("--model", default=None, help="Override open-source Ollama model tag (e.g. qwen3:14b, gemma3:4b).")
 
     p_run = sub.add_parser("run", help="Run one or more benchmark presets from pyproject.toml.")
     p_run.add_argument("presets", nargs="*", help="Preset names (default: vg_rag). Use --list to inspect.")
@@ -325,6 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--split", choices=["dev", "test", "eval"], default=None)
     p_run.add_argument("--eval-file", default=None)
     p_run.add_argument("--llm", default=None, help="Alias (ollama, gemini) or YAML path.")
+    p_run.add_argument("--model", default=None, help="Override open-source Ollama model tag (e.g. qwen3:14b, gemma3:4b, llama3.2:3b).")
     p_run.add_argument("--limit", type=int, default=None)
     p_run.add_argument("--prefix", default=None, help="Run name prefix (default: split name).")
     p_run.add_argument("--run-name", default=None, help="Explicit run name (single preset only).")

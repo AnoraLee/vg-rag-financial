@@ -91,6 +91,7 @@ def main() -> None:
             run_name=run_name,
             outputs_dir=cfg.paths.outputs,
         )
+    embedder.close()
 
     print(format_summary_markdown(summary, title=f"{args.mode.upper()} Run: {run_name}"))
 

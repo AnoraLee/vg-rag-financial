@@ -10,6 +10,7 @@ from .environment import (
     page_from_chunk,
 )
 from .guided import VerifierGuidedPipeline, vg_rag_config
+from .hirec import HiRECConfig, HiRECPipeline
 from .loop import AgentConfig, AgentPipeline, Decision, decide
 from .react import ReActPipeline
 from .self_eval import LLMJudge, SelfEvalSearchPipeline
@@ -23,6 +24,8 @@ __all__ = [
     "Decision",
     "Decomposition",
     "Environment",
+    "HiRECConfig",
+    "HiRECPipeline",
     "InMemoryEnvironment",
     "LLMJudge",
     "MultiRolloutVotingPipeline",

@@ -48,6 +48,7 @@ Mọi preset dưới đây được khai báo sẵn trong bảng `[tool.vg_rag.p
 | `retry_on_reject` | Theo slot | $1 + 1 + 8 \times 2 = 18$ (tối đa 9 lượt thử lại kiểu Reflexion) | So sánh phản hồi sau từng hành động với chiến lược chạy lại cả lượt khi bị loại ở cuối |
 | `self_eval` | Theo slot | $1 + 18 = 19$ (chia sẻ 18 lần gọi giữa sinh ứng viên và LLM tự chấm) | Đối chứng trực tiếp bộ kiểm chứng dựa trên luật với LLM tự đánh giá trên cùng vòng lặp |
 | `voting` | Theo slot | $1 + 3 \times 6 = 19$ (3 quỹ đạo ReAct độc lập ở `temp=0.7`, bỏ phiếu theo giá trị) | Mở rộng tìm kiếm bằng đồng thuận đa đường suy luận không có bộ đánh giá từng bước |
+| `hirec` | Theo slot | $1 + 17 + 1 = 19$ (truy hồi 2 tầng Tài liệu→Đoạn văn + LLM lọc bằng chứng & sinh truy vấn bù) | Đối chứng chuyên biệt BCTC (Choe et al., Findings of ACL): LLM tự lọc bằng chứng & kiểm tra khả trả lời thay cho bộ luật |
 | `single_pass_slots` | Theo slot | $1 + 1 = 2$ (truy hồi 1 lần, sinh nhận định, áp dụng 6 phép kiểm cuối) | Mốc xuất phát một lượt có kiểm chứng cuối trên cùng biểu diễn slot |
 | `single_pass_slots_unchecked` | Theo slot | $1 + 1 = 2$ (bỏ bước kiểm chứng cuối) | Đo lượng nhận định sai bị bước kiểm chứng cuối loại bỏ |
 | `vg_rag_t18_n1`, `vg_rag_t9_n2` | Ablation slot | $1 + 18 \times 1 = 19$ và $1 + 9 \times 2 = 19$ | Khảo sát cách chia ngân sách giữa độ sâu số bước $T$ và độ rộng số ứng viên $N$ |
@@ -125,16 +126,16 @@ Báo cáo kiểm kê độ phủ metadata (`company`, `year`, `period`, `scope`,
 CLI `vg-rag` đọc trực tiếp cấu hình từ `[tool.vg_rag]` trong [pyproject.toml](pyproject.toml) (mặc định: `--dataset financebench`, `--split dev`, `--llm ollama` ứng với [configs/llm_ollama.yaml](configs/llm_ollama.yaml) ở `temperature: 0.0`).
 
 ```powershell
-# Liệt kê toàn bộ 15 preset và lệnh thành phần tương ứng (dấu * thuộc default_suite)
+# Liệt kê toàn bộ 16 preset và lệnh thành phần tương ứng (dấu * thuộc default_suite)
 uv run vg-rag run --list
 
 # Chạy thử nhanh 5 câu đầu để kiểm tra toàn bộ đường ống
 uv run vg-rag run vg_rag single_pass_slots react --limit 5
 
 # Chạy các phương pháp cụ thể trên tập dev (lưu vào outputs/runs/dev_<preset>.jsonl)
-uv run vg-rag run vg_rag react retry_on_reject self_eval voting
+uv run vg-rag run vg_rag react retry_on_reject self_eval voting hirec
 
-# Chạy tuần tự toàn bộ 12 cấu hình trong default_suite (tự bỏ qua câu lỗi lẻ và in bảng tổng hợp cuối lượt)
+# Chạy tuần tự toàn bộ 13 cấu hình trong default_suite (tự bỏ qua câu lỗi lẻ và in bảng tổng hợp cuối lượt)
 uv run vg-rag run --all --keep-going
 
 # Chạy trên tập test hoặc đổi sang mô hình đối chứng Gemini API
@@ -189,7 +190,7 @@ uv run vg-rag trace vg_rag --split dev --only W,R
 uv run vg-rag trace vg_rag --split dev --question financebench_id_07966 --raw 500
 ```
 
-Ký hiệu hành động trong dòng tóm tắt của `vg-rag trace`: `S` (`SEARCH`), `O` (`OPEN`), `P+` (`PROPOSE` đạt đủ 6 phép kiểm tra), `P-` (`PROPOSE` trượt ít nhất 1 phép), `P` (nhận định chỉ ghi nhận, chưa chấm ở bước đó), `C` (`CALC`), `A` (`ANSWER`), `X` (agent tự chọn `REFUSE`), `?` (đầu ra không đọc được thành hành động hợp lệ).
+Ký hiệu hành động trong dòng tóm tắt của `vg-rag trace`: `S` (`SEARCH`), `O` (`OPEN`), `P+` (`PROPOSE` đạt đủ 6 phép kiểm tra), `P-` (`PROPOSE` trượt ít nhất 1 phép), `P` (nhận định chỉ ghi nhận, chưa chấm ở bước đó), `C` (`CALC`), `H` (1 vòng truy hồi phân cấp & lọc bằng chứng của `HiREC`), `T` (1 lượt sinh nhận định của baseline theo lượt), `A` (`ANSWER`), `X` (agent tự chọn `REFUSE`), `?` (đầu ra không đọc được thành hành động hợp lệ).
 
 ## Kết quả thực nghiệm
 
@@ -230,7 +231,7 @@ vg-rag-financial/
 │   ├── processed/                  # Chunks chuẩn hóa JSONL dùng lập chỉ mục (gitignored)
 │   └── eval/                       # Tập dev/test (gitignored) và báo cáo kiểm kê tại reports/
 ├── notebooks/
-│   └── baselines.ipynb             # Notebook chạy trọn bộ 12 cấu hình với Ollama trên Google Colab T4
+│   └── baselines.ipynb             # Notebook chạy trọn bộ 13 cấu hình với Ollama trên Google Colab T4
 ├── scripts/
 │   ├── 00_crawl_raw_data.py        # Tải dữ liệu gốc có lọc theo mã/năm và ghi SHA-256 manifest
 │   ├── 01_clean_and_prepare_data.py# Làm sạch văn bản/bảng, tách đoạn, chia dev/test, xuất báo cáo dữ liệu
@@ -255,13 +256,13 @@ vg-rag-financial/
 │   ├── indexing/ & retrieval/      # BGE-M3 embedder, Qdrant hybrid store và progressive filter relaxation
 │   ├── llm/                        # OpenAI-compatible client (có backoff retry) và prompt templates
 │   └── eval/                       # Hàm chấm số học, Cov/Acc/SelAcc, runner và trace_view
-├── tests/                          # 142 bài kiểm thử đơn vị chạy hoàn toàn ngoại tuyến
+├── tests/                          # 147 bài kiểm thử đơn vị chạy hoàn toàn ngoại tuyến
 └── docs/                           # Tài liệu thiết kế chi tiết cho từng phân hệ
 ```
 
 ### Kiểm thử và kiểm tra chất lượng mã
 
-Toàn bộ **142 bài kiểm thử đơn vị** trong `tests/` (bao phủ bộ tính toán `ast`, quy trình làm sạch bảng EN/VI, Qdrant Local store, 6 phép kiểm tra nhận định, khóa thời điểm $\tau$, vòng lặp agent theo slot, các luật `R1`–`R5` và CLI `pyproject.toml`) đều dùng mock/dữ liệu tĩnh, không cần GPU, Ollama hay mạng Internet:
+Toàn bộ **147 bài kiểm thử đơn vị** trong `tests/` (bao phủ bộ tính toán `ast`, quy trình làm sạch bảng EN/VI, Qdrant Local store, 6 phép kiểm tra nhận định, khóa thời điểm $\tau$, vòng lặp agent theo slot, các luật `R1`–`R5` và CLI `pyproject.toml`) đều dùng mock/dữ liệu tĩnh, không cần GPU, Ollama hay mạng Internet:
 
 ```powershell
 uv run ruff check src scripts tests
