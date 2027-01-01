@@ -3,8 +3,8 @@ name = "vg-rag-financial"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "datasets>=5.2.0",
     "flagembedding>=1.4.2",
+    "huggingface-hub",
     "openai>=3.76.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
@@ -63,7 +63,6 @@ default_suite = [
 
 [tool.vg_rag.llm_configs]
 ollama = "configs/llm_ollama.yaml"
-gemini = "configs/llm_gemini.yaml"
 
 [tool.vg_rag.presets]
 vg_rag = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only"] }

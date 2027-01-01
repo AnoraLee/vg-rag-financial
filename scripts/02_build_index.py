@@ -20,15 +20,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default=None, help="Override EMBEDDER_DEVICE (e.g. cuda or cpu).")
     parser.add_argument("--batch-size", type=int, default=None, help="Embedding batch size.")
     parser.add_argument("--recreate", action="store_true", help="Drop and rebuild collection.")
-    parser.add_argument("--base-config", default="configs/base.yaml")
+    parser.add_argument("--base-config", help="Override the base config selected for this dataset.")
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    cfg = load_config(base_config_path=args.base_config)
+    cfg = load_config(dataset=args.dataset, base_config_path=args.base_config)
     device = args.device or cfg.embedder.device
-    batch_size = args.batch_size or cfg.embedder.batch_size
+    batch_size = cfg.embedder.batch_size if args.batch_size is None else args.batch_size
     collection = args.collection or cfg.retrieval.collection_name
 
     chunks_path = (
@@ -42,13 +42,11 @@ def main() -> None:
             "Run scripts/00_crawl_raw_data.py and scripts/01_clean_and_prepare_data.py first."
         )
 
-    if "cuda" in device.lower():
-        print(
-            "[NOTE] Running BGE-M3 on CUDA (4 GB VRAM). "
-            "Make sure Ollama is stopped first: `ollama stop qwen3:4b`"
-        )
-
+    if batch_size < 1:
+        raise ValueError("Embedding batch size must be positive")
     chunks = load_chunks_jsonl(chunks_path)
+    if not chunks:
+        raise ValueError(f"No chunks to index in {chunks_path}")
     print(f"[02] Loaded {len(chunks)} chunks from {chunks_path}")
 
     embedder = BGEM3Embedder(

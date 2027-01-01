@@ -7,6 +7,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from tqdm import tqdm
@@ -42,8 +43,6 @@ def _write_manifest(
     entries: list[dict[str, Any]] = []
     total_bytes = 0
     for fpath in sorted(downloaded_files):
-        if not fpath.is_file():
-            continue
         size = fpath.stat().st_size
         total_bytes += size
         rel = fpath.absolute().relative_to(manifest_root).as_posix()
@@ -66,53 +65,48 @@ def _write_manifest(
         "files": entries,
     }
     manifest_path = dest_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=dest_dir, delete=False) as tmp:
+        json.dump(manifest, tmp, indent=2, ensure_ascii=False)
+    Path(tmp.name).replace(manifest_path)
     return manifest_path
+
+
+def _repo_files(repo_id: str, token: str | None) -> tuple[str, list[str]]:
+    from huggingface_hub import HfApi
+
+    api = HfApi(token=token or None)
+    revision = api.dataset_info(repo_id).sha
+    if not revision:
+        raise ValueError(f"No revision returned for {repo_id}")
+    return revision, api.list_repo_files(repo_id, repo_type="dataset", revision=revision)
 
 
 def _download_repo_files(
     repo_id: str,
     files: list[str],
+    revision: str,
     dest_dir: Path,
     token: str | None = None,
     force: bool = False,
-) -> tuple[str, list[Path]]:
-    from huggingface_hub import HfApi, hf_hub_download
-
-    clean_token = token or None
-    api = HfApi(token=clean_token)
-    info = api.dataset_info(repo_id)
-    revision = str(getattr(info, "sha", "") or "main")
+) -> list[Path]:
+    from huggingface_hub import hf_hub_download
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     downloaded: list[Path] = []
 
     for rel_path in tqdm(files, desc=f"Downloading {repo_id}"):
-        local_target = dest_dir / rel_path
-        if not force and local_target.is_file() and local_target.stat().st_size > 0:
-            downloaded.append(local_target)
-            continue
-
         result_path = hf_hub_download(
             repo_id=repo_id,
             repo_type="dataset",
             filename=rel_path,
             revision=revision,
             local_dir=str(dest_dir),
-            token=clean_token,
+            token=token or None,
             force_download=force,
         )
         downloaded.append(Path(result_path))
 
-    return revision, downloaded
-
-
-def _extract_ticker_from_parts(parts: tuple[str, ...], known_tickers: set[str]) -> str | None:
-    for part in parts:
-        upper = part.upper()
-        if upper in known_tickers:
-            return upper
-    return None
+    return downloaded
 
 
 def crawl_financebench(
@@ -121,20 +115,19 @@ def crawl_financebench(
     force: bool = False,
 ) -> Path:
     """Download `PatronusAI/financebench` raw JSONL + README and write manifest."""
-    from huggingface_hub import HfApi
-
-    api = HfApi(token=token or None)
-    all_files = api.list_repo_files(FINANCEBENCH_REPO, repo_type="dataset")
-    selected = sorted(
-        f for f in all_files if f.endswith("financebench_merged.jsonl") or f.lower() == "readme.md"
-    )
-    if not selected:
-        selected = sorted(f for f in all_files if f.endswith((".jsonl", ".json", ".parquet")))
+    revision, all_files = _repo_files(FINANCEBENCH_REPO, token)
+    sources = sorted(f for f in all_files if f.endswith("financebench_merged.jsonl"))
+    if not sources:
+        sources = sorted(f for f in all_files if f.endswith(".jsonl"))
+    if len(sources) != 1:
+        raise ValueError(f"Expected one FinanceBench question file, found {sources}")
+    selected = sources + [f for f in all_files if f.lower() == "readme.md"]
 
     dest_dir = Path(raw_dir) / "financebench"
-    revision, downloaded = _download_repo_files(
+    downloaded = _download_repo_files(
         repo_id=FINANCEBENCH_REPO,
         files=selected,
+        revision=revision,
         dest_dir=dest_dir,
         token=token,
         force=force,
@@ -158,10 +151,7 @@ def crawl_vietfintab(
     force: bool = False,
 ) -> Path:
     """Selectively crawl `VietFinTabGroup/VietFinTab` annotations (skipping large JPGs by default)."""
-    from huggingface_hub import HfApi
-
-    api = HfApi(token=token or None)
-    all_files = sorted(api.list_repo_files(VIETFINTAB_REPO, repo_type="dataset"))
+    revision, all_files = _repo_files(VIETFINTAB_REPO, token)
     ticker_filter = {t.upper() for t in tickers} if tickers else None
 
     metadata_files = [
@@ -182,8 +172,10 @@ def crawl_vietfintab(
         elif suffix in (".jpg", ".jpeg", ".png"):
             img_by_stem[stem_key] = f
         elif suffix == ".json":
-            if ticker_filter and not _extract_ticker_from_parts(p.parts, ticker_filter):
-                continue
+            if ticker_filter:
+                ticker = p.stem.partition("_")[0].upper()
+                if ticker not in ticker_filter and not any(part.upper() in ticker_filter for part in p.parent.parts):
+                    continue
             json_candidates.append(f)
 
     json_candidates.sort()
@@ -201,9 +193,10 @@ def crawl_vietfintab(
 
     selected = sorted(selected_set)
     dest_dir = Path(raw_dir) / "vietfintab"
-    revision, downloaded = _download_repo_files(
+    downloaded = _download_repo_files(
         repo_id=VIETFINTAB_REPO,
         files=selected,
+        revision=revision,
         dest_dir=dest_dir,
         token=token,
         force=force,
@@ -231,10 +224,7 @@ def crawl_ocr_annual_financials(
     force: bool = False,
 ) -> Path:
     """Selectively crawl `[Ticker]/[Year]/[Report]/[Report]_extracted.txt` from `vduydong/ocr_annual_financials`."""
-    from huggingface_hub import HfApi
-
-    api = HfApi(token=token or None)
-    all_files = sorted(api.list_repo_files(OCR_ANNUAL_REPO, repo_type="dataset"))
+    revision, all_files = _repo_files(OCR_ANNUAL_REPO, token)
     ticker_filter = {t.upper() for t in tickers} if tickers else None
     year_filter = set(years) if years else None
 
@@ -263,9 +253,10 @@ def crawl_ocr_annual_financials(
 
     selected = sorted(set(readme_files) | set(txt_candidates))
     dest_dir = Path(raw_dir) / "ocr_annual_financials"
-    revision, downloaded = _download_repo_files(
+    downloaded = _download_repo_files(
         repo_id=OCR_ANNUAL_REPO,
         files=selected,
+        revision=revision,
         dest_dir=dest_dir,
         token=token,
         force=force,

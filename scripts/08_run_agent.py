@@ -46,7 +46,12 @@ from vg_rag.agent import (
     vg_rag_config,
 )
 from vg_rag.config import load_config
-from vg_rag.eval import format_summary_markdown, run_evaluation
+from vg_rag.eval import (
+    build_run_name,
+    format_summary_markdown,
+    infer_split_from_eval_path,
+    run_evaluation,
+)
 from vg_rag.eval.selective import format_selective_table, selective_summary
 from vg_rag.indexing import BGEM3Embedder, QdrantHybridStore
 from vg_rag.ingestion import load_chunks_jsonl, load_eval_samples_jsonl
@@ -68,11 +73,7 @@ GUIDED = {"vg_rag": VerifierGuidedPipeline, "self_eval": SelfEvalSearchPipeline}
 
 
 class KeepGoing:
-    """Keeps a long run alive when one question crashes (for example an LLM timeout).
-
-    The runner saves results only at the end, so one exception would lose every question
-    already done. A crashed question is recorded as an error and reported after the run.
-    """
+    """Record failed questions in the trace and continue the run."""
 
     def __init__(self, inner, mode: str) -> None:
         self.inner = inner
@@ -145,6 +146,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--eval-file", default=None)
     parser.add_argument("--chunks-file", default=None, help="Processed chunks JSONL (company list).")
     parser.add_argument("--run-name", default=None)
+    parser.add_argument("--tag", default=None, help="Optional variant tag appended to canonical run name.")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
         "--numeric-only",
@@ -196,14 +198,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print, for every question, each step and what the model wrote (for small runs).",
     )
-    parser.add_argument("--base-config", default="configs/base.yaml")
+    parser.add_argument("--base-config", help="Override the base config selected for this dataset.")
     parser.add_argument("--llm-config", default="configs/llm_ollama.yaml")
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    cfg = load_config(base_config_path=args.base_config, llm_config_path=args.llm_config)
+    cfg = load_config(dataset=args.dataset, base_config_path=args.base_config, llm_config_path=args.llm_config)
     eval_path = (
         Path(args.eval_file)
         if args.eval_file
@@ -248,7 +250,24 @@ def main() -> None:
         size = f"up to {min(max_steps, max(1, args.call_budget - 1))} curation rounds"
     else:
         size = f"max_steps={max_steps}"
-    run_name = args.run_name or f"{label}_{args.dataset}_{cfg.llm.provider}"
+    split = infer_split_from_eval_path(eval_path, args.dataset)
+    run_name = args.run_name or build_run_name(
+        dataset=args.dataset,
+        split=split,
+        method=label,
+        model=cfg.llm.model,
+        tag=args.tag,
+    )
+    run_metadata = {
+        "dataset": args.dataset,
+        "split": split,
+        "method": label,
+        "model": cfg.llm.model,
+        "provider": cfg.llm.provider,
+        "eval_file": str(eval_path),
+        "limit": args.limit,
+        "tag": args.tag,
+    }
     print(
         f"[08] {label}: {len(samples)} questions, {len(catalogue)} companies, "
         f"{len(index_pages)} pages, k={cfg.retrieval.top_k}, {size}, time lock off"
@@ -338,12 +357,19 @@ def main() -> None:
             samples=samples,
             run_name=run_name,
             outputs_dir=cfg.paths.outputs,
+            run_metadata=run_metadata,
         )
     embedder.close()
 
     calls = [result.num_steps for result in results]
     print(format_summary_markdown(summary, title=f"{label} run: {run_name}"))
     print(format_selective_table([(run_name, selective_summary(samples, results))]))
+    out_root = Path(cfg.paths.outputs)
+    print(
+        f"[08] Saved outputs -> {out_root / 'runs' / f'{run_name}.jsonl'}, "
+        f"{out_root / 'reports' / f'{run_name}.json'}, "
+        f"{out_root / 'reports' / f'{run_name}.md'}"
+    )
     if calls:
         print(f"LLM calls per question: mean {sum(calls) / len(calls):.1f}, max {max(calls)}")
     if args.show_traces:

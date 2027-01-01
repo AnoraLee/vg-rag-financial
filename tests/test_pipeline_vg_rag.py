@@ -401,7 +401,7 @@ def test_openai_client_retries_on_rate_limit_error(monkeypatch: pytest.MonkeyPat
     sleeps: list[float] = []
     monkeypatch.setattr(client_mod.time, "sleep", lambda sec: sleeps.append(sec))
 
-    cfg = LLMConfig(provider="gemini", model="gemini-3.5-flash-lite", disable_thinking=False)
+    cfg = LLMConfig(provider="ollama", model="qwen3:4b", disable_thinking=False)
     client = client_mod.OpenAICompatibleLLMClient(cfg)
     attempts = 0
 
@@ -422,7 +422,8 @@ def test_openai_client_retries_on_rate_limit_error(monkeypatch: pytest.MonkeyPat
     assert sleeps == [2.0]
 
 
-def test_run_evaluation_incremental_save_and_resume(tmp_path: Any) -> None:
+@pytest.mark.parametrize("ending", [b"\n", b"", b'\n{"sample_id":"s2"'])
+def test_run_evaluation_incremental_save_and_resume(tmp_path: Any, ending: bytes) -> None:
     from vg_rag.eval import load_results_jsonl, run_evaluation
     from vg_rag.schemas import RAGResult
 
@@ -442,7 +443,7 @@ def test_run_evaluation_incremental_save_and_resume(tmp_path: Any) -> None:
     run_dir = tmp_path / "runs"
     run_dir.mkdir(parents=True)
     seed_res = RAGResult(sample_id="s1", mode="baseline", question="Q1?", final_answer="10", final_numeric=10.0)
-    (run_dir / "ckpt.jsonl").write_text(seed_res.model_dump_json() + "\n", encoding="utf-8")
+    (run_dir / "ckpt.jsonl").write_bytes(seed_res.model_dump_json().encode() + ending)
 
     results, summary = run_evaluation(
         pipeline=_FakePipe(),

@@ -381,3 +381,73 @@ def test_financebench_10q_period_detection(tmp_path: Path) -> None:
 
 
 
+
+def test_stage_ocr_uses_only_current_manifest(tmp_path: Path) -> None:
+    root = tmp_path / "ocr_annual_financials"
+    folder = root / "VCB" / "2023"
+    folder.mkdir(parents=True)
+    current = folder / "report.txt"
+    current.write_text("Báo cáo tài chính hợp nhất năm 2023. " * 10, encoding="utf-8")
+    (folder / "older.txt").write_text("Old report. " * 30, encoding="utf-8")
+    _write_manifest(root, "ocr_annual_financials", "test", "abc", {}, [current])
+    docs, _, rejected, duplicates = stage_ocr_annual_financials_from_raw(tmp_path)
+    assert len(docs) == 1 and not rejected and duplicates == 0
+    current.unlink()
+    with pytest.raises(FileNotFoundError, match="report.txt"):
+        stage_ocr_annual_financials_from_raw(tmp_path)
+
+
+@pytest.mark.parametrize(("answer", "expected"), [(".5", 0.5), ("(.25)", -0.25), ("(12", None), ("12)", None)])
+def test_numeric_gold_decimal_and_parentheses(answer, expected):
+    from vg_rag.ingestion.loaders import _try_parse_numeric
+
+    assert _try_parse_numeric(answer) == expected
+
+
+def test_download_pins_listing_and_files_to_same_revision(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import huggingface_hub
+
+    from vg_rag.ingestion.crawler import FINANCEBENCH_REPO, crawl_financebench
+
+    root = tmp_path / "financebench"
+    root.mkdir()
+    local = root / "financebench_merged.jsonl"
+    local.write_text("old")
+    api = Mock()
+    api.dataset_info.return_value.sha = "pinned"
+    api.list_repo_files.return_value = [local.name]
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda **kwargs: api)
+
+    def download(**kwargs):
+        assert kwargs["revision"] == "pinned"
+        local.write_text("current")
+        return str(local)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    manifest = json.loads(crawl_financebench(raw_dir=tmp_path).read_bytes())
+    api.list_repo_files.assert_called_once_with(FINANCEBENCH_REPO, repo_type="dataset", revision="pinned")
+    assert manifest["revision"] == "pinned" and local.read_text() == "current"
+
+
+def test_vietfintab_filters_before_limit_and_includes_matching_xml(tmp_path, monkeypatch):
+    from vg_rag.ingestion import crawler
+
+    files = ["contents/EVF_CN_2023_21.json", "contents/FPT_CN_2023_01.json",
+             "annotations/FPT_CN_2023_01.xml", "README.md"]
+    monkeypatch.setattr(crawler, "_repo_files", lambda *args: ("rev", files))
+    downloaded = []
+
+    def download(files, dest_dir, **kwargs):
+        for name in files:
+            path = dest_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("sample")
+            downloaded.append(path)
+        return downloaded
+
+    monkeypatch.setattr(crawler, "_download_repo_files", download)
+    manifest = crawler.crawl_vietfintab(tmp_path, tickers=["fpt"], max_tables=1)
+    paths = {f["relative_path"] for f in json.loads(manifest.read_bytes())["files"]}
+    assert paths == set(files[1:])

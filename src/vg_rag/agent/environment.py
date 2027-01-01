@@ -66,11 +66,11 @@ def documents_for(slot: Slot, pages: Iterable[SourcePage]) -> list[str]:
     from these pages at all. The pages given must already be the ones visible at the
     question date.
     """
-    documents: list[str] = []
+    documents: dict[str, None] = {}
     for page in pages:
         if page.doc_id not in documents and fits_slot(slot, page):
-            documents.append(page.doc_id)
-    return documents
+            documents[page.doc_id] = None
+    return list(documents)
 
 
 class Environment(Protocol):

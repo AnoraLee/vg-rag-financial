@@ -16,16 +16,12 @@ class EnvSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    LLM_BASE_URL: str = "http://localhost:11434/v1"
+    LLM_BASE_URL: str = ""
     LLM_API_KEY: str = "ollama"
     LLM_MODEL: str = ""
 
-    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = ""
-
     HF_TOKEN: str = ""
-    EMBEDDER_DEVICE: str = "cpu"
+    EMBEDDER_DEVICE: str = ""
 
 
 class PathsConfig(BaseModel):
@@ -64,11 +60,11 @@ class LLMConfig(BaseModel):
     base_url: str = "http://localhost:11434/v1"
     api_key_env: str = "LLM_API_KEY"
     api_key: str = "ollama"
-    model: str = "qwen3:4b"
+    model: str = "qwen3:14b"
     disable_thinking: bool = True
     temperature: float = 0.0
     max_tokens: int = 1024
-    timeout_seconds: float = 120.0
+    timeout_seconds: float = 240.0
     num_ctx: int | None = None
     repeat_penalty: float | None = None
 
@@ -111,20 +107,25 @@ def _read_yaml(path: str | Path | None) -> dict[str, Any]:
         raise FileNotFoundError(f"Config file not found: {file_path}")
     with file_path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a YAML mapping in {file_path}")
+    return data
 
 
 def load_config(
-    base_config_path: str | Path = "configs/base.yaml",
+    base_config_path: str | Path | None = None,
     llm_config_path: str | Path = "configs/llm_ollama.yaml",
     verifier_config_path: str | Path = "configs/verifier_rules.yaml",
     experiment_config_path: str | Path | None = None,
     env_file: str | Path | None = ".env",
+    *,
+    dataset: str = "financebench",
 ) -> AppConfig:
     """Load and merge base, LLM, verifier, and optional experiment YAML configs with `.env`."""
-    env = EnvSettings(_env_file=env_file) if env_file is not None else EnvSettings()
+    env = EnvSettings(_env_file=env_file)
 
-    base_data = _read_yaml(base_config_path)
+    default_base = "configs/base_lofin.yaml" if dataset == "lofin" else "configs/base.yaml"
+    base_data = _read_yaml(base_config_path or default_base)
     llm_data = _read_yaml(llm_config_path)
     verifier_data = _read_yaml(verifier_config_path)
     experiment_data = _read_yaml(experiment_config_path) if experiment_config_path else None
@@ -139,11 +140,6 @@ def load_config(
         elif is_default_yaml and env.LLM_MODEL:
             llm_cfg.model = env.LLM_MODEL
         llm_cfg.api_key = env.LLM_API_KEY or "ollama"
-    elif llm_cfg.provider == "gemini":
-        llm_cfg.base_url = env.GEMINI_BASE_URL or llm_cfg.base_url
-        runtime_gemini = os.environ.get("GEMINI_MODEL", "").strip()
-        llm_cfg.model = runtime_gemini or env.GEMINI_MODEL or llm_cfg.model
-        llm_cfg.api_key = env.GEMINI_API_KEY
     else:
         llm_cfg.api_key = getattr(env, llm_cfg.api_key_env, "") or ""
 
@@ -152,6 +148,8 @@ def load_config(
         embedder_cfg.device = env.EMBEDDER_DEVICE
 
     retrieval_cfg = RetrievalConfig(**base_data.get("retrieval", {}))
+    if base_config_path is None and dataset in {"vietfintab", "ocr_annual_financials"}:
+        retrieval_cfg.collection_name = f"vg_rag_{dataset}"
     pipeline_cfg = PipelineConfig(**base_data.get("pipeline", {}))
     paths_cfg = PathsConfig(**base_data.get("paths", {}))
     verifier_cfg = VerifierRulesConfig(**verifier_data)

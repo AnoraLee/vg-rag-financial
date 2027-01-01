@@ -1,4 +1,4 @@
-"""OpenAI-compatible LLM client supporting local Ollama (qwen3:4b) and Gemini API."""
+"""OpenAI-compatible LLM client for Ollama."""
 
 from __future__ import annotations
 
@@ -18,21 +18,6 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IG
 
 class LLMClientProtocol(Protocol):
     """Minimal LLM interface used by RAG pipelines and unit tests."""
-
-    def _call_with_backoff(
-        self,
-        kwargs: dict[str, Any],
-        max_retries: int = 4,
-        base_delay: float = 2.0,
-    ) -> Any:
-        for attempt in range(max_retries + 1):
-            try:
-                return self._client.chat.completions.create(**kwargs)
-            except (openai.RateLimitError, openai.APIConnectionError):
-                if attempt >= max_retries:
-                    return None
-                time.sleep(base_delay * (2**attempt))
-        return None
 
     def generate(
         self,
@@ -120,7 +105,7 @@ def extract_json_object(text: str) -> dict[str, Any]:
 
 
 class OpenAICompatibleLLMClient:
-    """Client wrapping any OpenAI-compatible endpoint (Ollama, Gemini, OpenAI)."""
+    """Client wrapping the configured OpenAI-compatible endpoint."""
 
     def __init__(self, config: LLMConfig) -> None:
         self.config = config

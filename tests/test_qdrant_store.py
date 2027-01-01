@@ -31,6 +31,8 @@ class _FakeEmbedder:
 
 
 def test_qdrant_hybrid_rrf_and_filtering() -> None:
+    from unittest.mock import patch
+
     embedder = _FakeEmbedder()
     chunks = [
         DocumentChunk(
@@ -81,9 +83,11 @@ def test_qdrant_hybrid_rrf_and_filtering() -> None:
         assert note_hits[0].chunk.chunk_id == "c_debt_note14"
 
         # Strict non-existent filter gracefully falls back when fallback_unfiltered=True
-        fallback_hits = retriever.retrieve(
-            "revenue 2023",
-            retrieval_filter=RetrievalFilter(company="Acme", year=2023, note_ref="note_99"),
-        )
+        with patch.object(embedder, "encode_queries", wraps=embedder.encode_queries) as encode:
+            fallback_hits = retriever.retrieve(
+                "revenue 2023",
+                retrieval_filter=RetrievalFilter(company="Acme", year=2023, note_ref="note_99"),
+            )
+            encode.assert_not_called()
         assert len(fallback_hits) >= 1
         assert any(h.chunk.chunk_id == "c_rev_2023" for h in fallback_hits)

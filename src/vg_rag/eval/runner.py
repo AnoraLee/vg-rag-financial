@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from pydantic import ValidationError
 from tqdm import tqdm
 
 from vg_rag.schemas import EvalSample, RAGResult
 
 from .metrics import summarize_results
+from .selective import selective_summary
 
 
 class PipelineProtocol(Protocol):
@@ -36,6 +39,32 @@ def load_results_jsonl(path: str | Path) -> list[RAGResult]:
     return results
 
 
+def _read_checkpoint(path: Path) -> dict[str, RAGResult]:
+    """Keep complete records and repair a final write interrupted before its newline."""
+    completed = {}
+    with path.open("rb+") as fh:
+        while line := fh.readline():
+            if not line.strip():
+                continue
+            try:
+                result = RAGResult.model_validate_json(line)
+            except ValidationError:
+                if line.endswith(b"\n"):
+                    raise
+                # Only an incomplete JSON value can be a torn write.
+                try:
+                    json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    fh.truncate(fh.tell() - len(line))
+                    break
+                raise
+            if not line.endswith(b"\n"):
+                fh.write(b"\n")
+            if result.sample_id:
+                completed[result.sample_id] = result
+    return completed
+
+
 def format_summary_markdown(summary: dict[str, Any], title: str = "Evaluation Summary") -> str:
     acc = summary.get("numeric_accuracy")
     rec = summary.get("mean_evidence_recall")
@@ -44,6 +73,11 @@ def format_summary_markdown(summary: dict[str, Any], title: str = "Evaluation Su
     pass_str = f"{summary.get('verified_pass_rate', 0.0) * 100:.2f}%"
     corr_str = f"{summary.get('self_correction_rate', 0.0) * 100:.2f}%"
     viol = summary.get("initial_violation_counts", {})
+    meta = summary.get("run_metadata") or {}
+    sel = summary.get("selective") or {}
+
+    def _pct_1(value: Any) -> str:
+        return f"{value * 100:.1f}%" if isinstance(value, (int, float)) else "N/A"
 
     lines = [
         f"# {title}",
@@ -51,22 +85,51 @@ def format_summary_markdown(summary: dict[str, Any], title: str = "Evaluation Su
         "| Metric | Value |",
         "|---|---|",
         f"| Mode | `{summary.get('mode', 'unknown')}` |",
-        f"| Total samples | {summary.get('total_samples', 0)} |",
-        f"| Numerical Accuracy | {acc_str} |",
-        f"| Mean Evidence Recall | {rec_str} |",
-        f"| Verified Pass Rate | {pass_str} |",
-        f"| Self-Correction Rate | {corr_str} |",
-        f"| Avg Steps | {summary.get('avg_steps', 0.0):.2f} |",
-        f"| Avg Latency (s) | {summary.get('avg_latency_seconds', 0.0):.2f} |",
-        "",
-        "## Initial Rule Violation Counts (Step 1)",
-        "",
-        "| Rule | Count |",
-        "|---|---|",
     ]
-    for rule_id in ("R1", "R2", "R3", "R4", "R5"):
-        lines.append(f"| {rule_id} | {viol.get(rule_id, 0)} |")
-    lines.append("")
+    if meta.get("dataset"):
+        lines.append(f"| Dataset | `{meta['dataset']}` |")
+    if meta.get("split"):
+        lines.append(f"| Split | `{meta['split']}` |")
+    if meta.get("model"):
+        lines.append(f"| Model | `{meta['model']}` |")
+    if meta.get("generated_at_utc"):
+        lines.append(f"| Generated (UTC) | `{meta['generated_at_utc']}` |")
+    lines.extend(
+        [
+            f"| Total samples | {summary.get('total_samples', 0)} |",
+            f"| Numerical Accuracy | {acc_str} |",
+            f"| Mean Evidence Recall | {rec_str} |",
+            f"| Verified Pass Rate | {pass_str} |",
+            f"| Self-Correction Rate | {corr_str} |",
+        ]
+    )
+    if sel.get("numeric_questions", 0) > 0:
+        lines.extend(
+            [
+                f"| Coverage (Cov) | {_pct_1(sel.get('coverage'))} |",
+                f"| Overall Accuracy (Acc) | {_pct_1(sel.get('accuracy'))} |",
+                f"| Selective Accuracy (SelAcc) | {_pct_1(sel.get('selective_accuracy'))} |",
+            ]
+        )
+    lines.extend(
+        [
+            f"| Avg Steps | {summary.get('avg_steps', 0.0):.2f} |",
+            f"| Avg Latency (s) | {summary.get('avg_latency_seconds', 0.0):.2f} |",
+            "",
+        ]
+    )
+    if any(viol.values()) or summary.get("mode") in {"vg_rag", "oracle"}:
+        lines.extend(
+            [
+                "## Initial Rule Violation Counts (Step 1)",
+                "",
+                "| Rule | Count |",
+                "|---|---|",
+            ]
+        )
+        for rule_id in ("R1", "R2", "R3", "R4", "R5"):
+            lines.append(f"| {rule_id} | {viol.get(rule_id, 0)} |")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -77,6 +140,7 @@ def run_evaluation(
     outputs_dir: str | Path = "outputs",
     show_progress: bool = True,
     resume: bool = True,
+    run_metadata: dict[str, Any] | None = None,
 ) -> tuple[list[RAGResult], dict[str, Any]]:
     """Run a pipeline across evaluation samples with incremental JSONL checkpointing & resume."""
     out_root = Path(outputs_dir)
@@ -87,9 +151,7 @@ def run_evaluation(
 
     completed_by_id: dict[str, RAGResult] = {}
     if resume and trace_path.exists():
-        for prev in load_results_jsonl(trace_path):
-            if prev.sample_id:
-                completed_by_id[prev.sample_id] = prev
+        completed_by_id = _read_checkpoint(trace_path)
 
     iterator = tqdm(samples, desc=f"Evaluating {run_name}") if show_progress else samples
     results: list[RAGResult] = []
@@ -108,9 +170,19 @@ def run_evaluation(
             results.append(res)
 
     summary = summarize_results(samples, results)
+    summary["selective"] = selective_summary(samples, results)
+    metadata: dict[str, Any] = {
+        "run_name": run_name,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    if run_metadata:
+        for key, value in run_metadata.items():
+            if value is not None:
+                metadata[key] = value
+    summary["run_metadata"] = metadata
 
     report_json_path.parent.mkdir(parents=True, exist_ok=True)
-    report_json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    report_json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     report_md_path.write_text(format_summary_markdown(summary, title=f"Run: {run_name}"), encoding="utf-8")
     return results, summary
 

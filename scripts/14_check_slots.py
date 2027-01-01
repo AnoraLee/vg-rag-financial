@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from vg_rag.agent.slots import decompose  # noqa: E402
 from vg_rag.config import load_config  # noqa: E402
+from vg_rag.eval.naming import build_run_name, infer_split_from_eval_path  # noqa: E402
 from vg_rag.eval.slot_check import gold_companies, judge, summarise  # noqa: E402
 from vg_rag.ingestion.loaders import (  # noqa: E402
     _try_parse_numeric,
@@ -79,7 +80,19 @@ def main() -> None:
     )
 
     llm = OpenAICompatibleLLMClient(cfg.llm)
-    out = Path(args.out or f"outputs/runs/{args.dataset}_slot_check.jsonl")
+    if args.out:
+        out = Path(args.out)
+        summary_path = out.with_suffix(".summary.json")
+    else:
+        split = infer_split_from_eval_path(args.eval_file, args.dataset)
+        run_name = build_run_name(
+            dataset=args.dataset,
+            split=split,
+            method="slot_check",
+            model=cfg.llm.model,
+        )
+        out = Path(cfg.paths.outputs) / "runs" / f"{run_name}.jsonl"
+        summary_path = Path(cfg.paths.outputs) / "reports" / f"{run_name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     with out.open("w", encoding="utf-8") as handle:
@@ -108,7 +121,8 @@ def main() -> None:
             )
 
     summary = summarise(rows)
-    out.with_suffix(".summary.json").write_text(
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     total = summary["questions"]
@@ -124,7 +138,7 @@ def main() -> None:
     if summary["rejection_reasons"]:
         reasons = ", ".join(f"{kind} {count}" for kind, count in summary["rejection_reasons"].items())
         print(f"[14] why replies were rejected: {reasons}")
-    print(f"[14] wrote {out} and {out.with_suffix('.summary.json')}")
+    print(f"[14] wrote {out} and {summary_path}")
 
 
 if __name__ == "__main__":

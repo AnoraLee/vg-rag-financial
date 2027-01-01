@@ -23,6 +23,7 @@ calls after slot decomposition are capped at `call_budget = 18` (B <= 19 total c
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
 import time
@@ -128,36 +129,35 @@ def rank_target_documents(
     q_words = set(_WORD_RE.findall(q_norm))
     q_year, q_quarter = parse_period(period or query)
 
-    scored: list[tuple[float, int, SourcePage]] = []
-    for idx, doc_page in enumerate(summaries):
-        if ticker and not same_label(doc_page.ticker, ticker):
-            continue
-        if scope and doc_page.scope and scope_key(doc_page.scope) != scope_key(scope):
-            continue
+    def scores():
+        for idx, doc_page in enumerate(summaries):
+            if ticker and not same_label(doc_page.ticker, ticker):
+                continue
+            if scope and doc_page.scope and scope_key(doc_page.scope) != scope_key(scope):
+                continue
 
-        score = 0.0
-        if doc_page.ticker and normalize_text(doc_page.ticker) in q_norm:
-            score += 6.0
-        elif ticker and same_label(doc_page.ticker, ticker):
-            score += 6.0
+            score = 0.0
+            if doc_page.ticker and normalize_text(doc_page.ticker) in q_norm:
+                score += 6.0
+            elif ticker and same_label(doc_page.ticker, ticker):
+                score += 6.0
 
-        d_year, d_quarter = parse_period(doc_page.period)
-        if q_year is not None and d_year == q_year:
-            score += 3.0
-            if q_quarter is not None and d_quarter == q_quarter:
-                score += 1.5
-        elif period and matches_filters(doc_page, period=period):
-            score += 3.0
+            d_year, d_quarter = parse_period(doc_page.period)
+            if q_year is not None and d_year == q_year:
+                score += 3.0
+                if q_quarter is not None and d_quarter == q_quarter:
+                    score += 1.5
+            elif period and matches_filters(doc_page, period=period):
+                score += 3.0
 
-        summary_words = set(_WORD_RE.findall(normalize_text(_doc_summary_text(doc_page, header_chars))))
-        overlap = len(q_words & summary_words)
-        score += min(4.0, overlap * 0.5)
+            summary_words = set(_WORD_RE.findall(normalize_text(_doc_summary_text(doc_page, header_chars))))
+            overlap = len(q_words & summary_words)
+            score += min(4.0, overlap * 0.5)
 
-        if score > 0:
-            scored.append((-score, idx, doc_page))
+            if score > 0:
+                yield -score, idx, doc_page
 
-    scored.sort(key=lambda item: item[:2])
-    return [page for _, _, page in scored[: max(1, max_docs)]]
+    return [page for _, _, page in heapq.nsmallest(max(1, max_docs), scores())]
 
 
 def build_curation_prompt(

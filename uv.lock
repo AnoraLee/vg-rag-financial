@@ -2924,8 +2924,8 @@ name = "vg-rag-financial"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "datasets" },
     { name = "flagembedding" },
+    { name = "huggingface-hub" },
     { name = "openai" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -2942,8 +2942,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "datasets", specifier = ">=5.2.0" },
     { name = "flagembedding", specifier = ">=1.4.2" },
+    { name = "huggingface-hub" },
     { name = "openai", specifier = ">=3.76.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },

@@ -27,9 +27,6 @@ from .crawler import (
 from .loaders import (
     load_chunks_jsonl,
     load_eval_samples_jsonl,
-    load_financebench,
-    load_ocr_annual_financials,
-    load_vietfintab,
     save_chunks_jsonl,
     save_eval_samples_jsonl,
 )
@@ -52,10 +49,7 @@ __all__ = [
     "html_tables_to_markdown",
     "load_chunks_jsonl",
     "load_eval_samples_jsonl",
-    "load_financebench",
-    "load_ocr_annual_financials",
     "load_staged_docs_jsonl",
-    "load_vietfintab",
     "profile_dataset",
     "reconstruct_vietfintab_table",
     "save_chunks_jsonl",

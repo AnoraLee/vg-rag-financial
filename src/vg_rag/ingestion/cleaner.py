@@ -481,20 +481,41 @@ def _build_staged_doc(
     )
 
 
+def _raw_files(directory: Path, suffixes: set[str]) -> list[Path]:
+    """Use the last crawl selection; older local copies may predate manifests."""
+    manifest = directory / "manifest.json"
+    if manifest.exists():
+        entries = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+        files = []
+        for entry in entries:
+            rel = Path(entry["relative_path"])
+            if rel.anchor or ".." in rel.parts:
+                raise ValueError(f"Invalid relative path in {manifest}: {rel}")
+            if rel.suffix.lower() in suffixes:
+                path = directory / rel
+                if not path.is_file():
+                    raise FileNotFoundError(f"File listed in {manifest} is missing: {rel}")
+                files.append(path)
+        return sorted(files)
+    return sorted(p for p in directory.rglob("*") if p.suffix.lower() in suffixes
+                  and ".cache" not in p.parts and p.is_file())
+
+
 def stage_financebench_from_raw(
     raw_dir: str | Path = "data/raw",
     limit: int | None = None,
 ) -> tuple[list[StagedDocument], list[EvalSample], list[QuarantinedRecord], int]:
     """Read raw FinanceBench JSONL from `data/raw/financebench/` into Silver documents."""
     fb_dir = Path(raw_dir) / "financebench"
-    jsonl_files = sorted(fb_dir.rglob("financebench_merged.jsonl"))
-    if not jsonl_files:
-        jsonl_files = sorted(fb_dir.rglob("*.jsonl"))
+    files = _raw_files(fb_dir, {".jsonl"})
+    jsonl_files = [p for p in files if p.name == "financebench_merged.jsonl"] or files
     if not jsonl_files:
         raise FileNotFoundError(
             f"No FinanceBench JSONL found in {fb_dir}. Run scripts/00_crawl_raw_data.py first."
         )
 
+    if len(jsonl_files) != 1:
+        raise ValueError(f"Ambiguous FinanceBench question files: {jsonl_files}")
     src_file = jsonl_files[0]
     raw_docs: list[StagedDocument] = []
     quarantined: list[QuarantinedRecord] = []
@@ -584,11 +605,8 @@ def stage_vietfintab_from_raw(
 ) -> tuple[list[StagedDocument], list[EvalSample], list[QuarantinedRecord], int]:
     """Read raw VietFinTab JSON+XML files from `data/raw/vietfintab/` into Silver Markdown tables."""
     vft_dir = Path(raw_dir) / "vietfintab"
-    json_files = sorted(
-        p
-        for p in vft_dir.rglob("*.json")
-        if ".cache" not in p.parts and p.name.lower() != "manifest.json"
-    )
+    files = _raw_files(vft_dir, {".json", ".jsonl", ".xml"})
+    json_files = [p for p in files if p.suffix.lower() == ".json" and p.name.lower() != "manifest.json"]
     if not json_files:
         raise FileNotFoundError(
             f"No VietFinTab JSON annotations found in {vft_dir}. Run scripts/00_crawl_raw_data.py first."
@@ -596,9 +614,7 @@ def stage_vietfintab_from_raw(
 
     # Load optional metadata.jsonl keyed by both `id` and `file_name` stem.
     meta_by_stem: dict[str, dict[str, Any]] = {}
-    for meta_file in vft_dir.rglob("metadata.jsonl"):
-        if ".cache" in meta_file.parts:
-            continue
+    for meta_file in (p for p in files if p.name == "metadata.jsonl"):
         with meta_file.open("r", encoding="utf-8", errors="ignore") as fh:
             for line in fh:
                 line = line.strip()
@@ -616,7 +632,7 @@ def stage_vietfintab_from_raw(
                     meta_by_stem[Path(fn).stem.lower()] = entry
 
     xml_by_stem = {
-        p.stem.lower(): p for p in vft_dir.rglob("*.xml") if ".cache" not in p.parts
+        p.stem.lower(): p for p in files if p.suffix.lower() == ".xml"
     }
 
     raw_docs: list[StagedDocument] = []
@@ -694,7 +710,7 @@ def stage_ocr_annual_financials_from_raw(
 ) -> tuple[list[StagedDocument], list[EvalSample], list[QuarantinedRecord], int]:
     """Read raw OCR `.txt` reports from `data/raw/ocr_annual_financials/` into Silver documents."""
     ocr_dir = Path(raw_dir) / "ocr_annual_financials"
-    txt_files = sorted(p for p in ocr_dir.rglob("*.txt") if ".cache" not in p.parts)
+    txt_files = _raw_files(ocr_dir, {".txt"})
     if not txt_files:
         raise FileNotFoundError(
             f"No OCR .txt reports found in {ocr_dir}. Run scripts/00_crawl_raw_data.py first."

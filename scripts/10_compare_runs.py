@@ -12,7 +12,7 @@ import argparse
 from pathlib import Path
 
 from vg_rag.config import load_config
-from vg_rag.eval import load_results_jsonl
+from vg_rag.eval import format_display_labels, load_results_jsonl
 from vg_rag.eval.selective import (
     format_outcome_line,
     format_outcome_matrix,
@@ -53,10 +53,12 @@ def main() -> None:
     )
     samples = load_eval_samples_jsonl(eval_path)
 
-    runs = []
-    for run_path in args.runs:
-        path = Path(run_path)
-        runs.append((path.stem.removeprefix(args.strip_prefix), load_results_jsonl(path)))
+    stems = [Path(run_path).stem for run_path in args.runs]
+    labels = format_display_labels(stems, strip_prefix=args.strip_prefix)
+    runs = [
+        (label, load_results_jsonl(Path(run_path)))
+        for label, run_path in zip(labels, args.runs, strict=True)
+    ]
 
     if args.compact:
         for name, results in runs:

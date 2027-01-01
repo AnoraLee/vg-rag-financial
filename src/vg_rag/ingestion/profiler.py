@@ -120,7 +120,8 @@ def split_eval_samples(
         group = list(strata[key])
         rng.shuffle(group)
         if len(group) == 1:
-            test.extend(group)
+            target = dev if ratio == 1 else test
+            target.extend(group)
             continue
         n_dev = int(round(len(group) * ratio))
         if ratio > 0 and n_dev == 0:

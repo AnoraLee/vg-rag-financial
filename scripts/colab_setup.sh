@@ -12,10 +12,7 @@
 # A step whose result is already there is skipped, so the script can be run again after a
 # disconnect. It starts no run: its last lines print the command for that.
 #
-# Without a GPU the index of the 160 FinanceBench chunks takes about 45 minutes instead of
-# seconds, and one model call takes longer than the 120 s `timeout_seconds` of
-# configs/llm_ollama.yaml, so step 7 stops. Copy that file, raise `timeout_seconds` (900 was
-# enough on a 2-core Colab machine) and pass the copy as LLM_CONFIG.
+# On a CPU-only machine, use a separate LLM_CONFIG with a timeout appropriate for that machine.
 set -u
 
 LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama.yaml}
@@ -113,7 +110,7 @@ cat << EOF
 [done] $(date +%H:%M:%S) the machine is ready.
 Run one method at a time: on a T4 the model server and one run fill the memory.
 Start the runs in the background, the most important first, and read each result line as it appears:
-  EMBEDDER_DEVICE=$DEVICE DATASET=financebench EVAL_FILE=$EVAL_FILE PREFIX=fb52r \\
+  EMBEDDER_DEVICE=cpu DATASET=financebench EVAL_FILE=$EVAL_FILE PREFIX=fb52_14b \\
     nohup bash scripts/run_dev_all.sh vg_rag single_pass_slots_unchecked single_pass_slots react \\
     retry_on_reject voting self_eval hirec closed_book oracle > /content/fb52r.log 2>&1 &
   tail -f /content/fb52r.log
