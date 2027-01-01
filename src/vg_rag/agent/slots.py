@@ -3,7 +3,8 @@
 A slot is one figure the question needs. A lookup slot is (metric, ticker, period, scope)
 and is read from a report. A derived slot is a formula over other slots and is computed
 by the program, never by the model. If the model's output does not pass the checks after
-two tries, the system refuses instead of guessing what the question means.
+two tries, the system refuses instead of guessing what the question means. The program
+only accepts or rejects what the model wrote; it never fills in a slot or an answer id.
 """
 
 from __future__ import annotations
@@ -45,7 +46,9 @@ def label_key(label: str) -> str:
     return re.sub(r"[^0-9a-z]", "", label.casefold())
 
 
-# Two worked examples: one question read straight from a report, one that needs a formula.
+# Three worked examples: a figure read straight from a report, a ratio that needs a formula,
+# and a change between two years. The third was added after qwen3:4b, given only the first
+# two, listed the two yearly figures of a growth-rate question and wrote no formula.
 # The company in them is invented, so an answer copied from an example fails the ticker check.
 EXAMPLES = (
     "Example 1. Question: What is the FY2022 revenue of ABC, in USD millions?",
@@ -61,6 +64,14 @@ EXAMPLES = (
     '{"id": "s3", "metric": "total assets", "ticker": "ABC", "period": "2021", '
     '"scope": "consolidated", "unit": null}, '
     '{"id": "s4", "formula": "s1 / ((s2 + s3) / 2)", "unit": null}], "answer": "s4"}',
+    "",
+    "Example 3. Question: By what percentage did the operating income of ABC change from "
+    "FY2021 to FY2022?",
+    '{"slots": [{"id": "s1", "metric": "operating income", "ticker": "ABC", "period": "2021", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s2", "metric": "operating income", "ticker": "ABC", "period": "2022", '
+    '"scope": "consolidated", "unit": null}, '
+    '{"id": "s3", "formula": "(s2 - s1) / s1 * 100", "unit": "%"}], "answer": "s3"}',
 )
 
 
@@ -203,10 +214,18 @@ def parse_decomposition(
         problems.append("at least one lookup slot is needed")
 
     answer = _text(payload, "answer") or (list(slots)[-1] if slots else "")
-    if answer not in slots:
+    if slots and answer not in slots:
+        # Seen with qwen3:4b: two lookup figures, no formula, and the example's "s4" as the
+        # answer. The message names the missing step and the id to give it. The program does
+        # not choose an answer id itself.
+        new_id = next(f"s{n}" for n in range(1, MAX_SLOTS + 2) if f"s{n}" not in slots)
         problems.append(
-            f'"answer" {answer!r} is not a declared slot id; add that figure to the list '
-            "or name one that is in it"
+            f'"answer" {answer!r} is not a declared slot id: your list only has '
+            f'{", ".join(slots)}. If the question asks for a figure computed from them '
+            '(a change, a growth rate, a ratio, a sum, an average), add it to "slots" as '
+            f'{{"id": "{new_id}", "formula": "...", "unit": ...}} and set "answer" to '
+            f'"{new_id}". Otherwise set "answer" to the id in your list that the question '
+            "asks for"
         )
 
     if problems:

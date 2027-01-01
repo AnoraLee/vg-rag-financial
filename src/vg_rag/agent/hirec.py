@@ -58,7 +58,16 @@ from .loop import (
     snippet,
 )
 from .slots import decompose
-from .turns import CHECKED, READ_HELP, TURN_SYSTEM, UNCHECKED, claim_items, unchecked_decision
+from .turns import (
+    CHECKED,
+    READ_HELP,
+    TURN_SYSTEM,
+    UNCHECKED,
+    claim_items,
+    open_lookup_slots,
+    reply_shape,
+    unchecked_decision,
+)
 
 _WORD_RE = re.compile(r"\w{2,}")
 
@@ -401,7 +410,9 @@ class HiRECPipeline:
                     snippet(page.text, question, share),
                     "",
                 ]
-            gen_lines += ["", READ_HELP]
+            # READ_HELP holds the claim rules; the reply shape is written out per open slot,
+            # as in the reading prompt of Single-pass RAG and Retry-on-Reject.
+            gen_lines += ["", READ_HELP, reply_shape(open_lookup_slots(episode, UNCHECKED))]
 
             gen_reply = self.llm.generate_json(
                 user_prompt="\n".join(gen_lines),

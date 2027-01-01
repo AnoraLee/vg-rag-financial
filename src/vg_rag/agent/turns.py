@@ -46,6 +46,7 @@ from .loop import (
     page_id,
     prepare,
     render_slots,
+    shown_claims,
     slot_values,
     slots_trace,
     snippet,
@@ -58,12 +59,14 @@ TURN_SYSTEM = (
 )
 
 READ_HELP = (
-    "Write one claim for each lookup slot that still needs a figure, using only the pages "
-    "above. The program computes the derived slots.\n"
-    f"{CLAIM_RULES}\n"
-    'Reply with {"claims": [{"slot": "<slot id>", "value": <number>, '
-    '"unit": "<unit of that number>", "quote": "<text copied from the page>", '
-    '"page": "<page ref>"}]}. An empty list means the pages show none of the figures.'
+    "Write one claim for EACH lookup slot that still needs a figure, all of them in this one "
+    "reply, using only the pages above. The program computes the derived slots.\n"
+    f"{CLAIM_RULES}"
+)
+
+_CLAIM_SHAPE = (
+    '{{"slot": "{slot_id}", "value": <number>, "unit": "<unit of that number>", '
+    '"quote": "<text copied from the page>", "page": "<page ref>"}}'
 )
 
 SEARCH_HELP = (
@@ -136,6 +139,33 @@ def _head(question: str, episode: Episode, record: AgentConfig, reasons: list[st
     return lines
 
 
+def open_lookup_slots(episode: Episode, record: AgentConfig) -> list[str]:
+    """Ids of the lookup slots that have no figure yet, in the order the model declared them."""
+    done = shown_claims(episode, record)
+    lookups = [slot.slot_id for slot in episode.decomposition.slots if not slot.is_derived]
+    return [slot_id for slot_id in lookups if slot_id not in done] or lookups
+
+
+def reply_shape(slot_ids: list[str]) -> str:
+    """The reply the reading prompt asks for, with one line for every slot still open.
+
+    Seen with qwen3:4b on the 52 numeric FinanceBench questions: asked in one sentence for
+    {"claims": [...]}, it wrote a single bare claim for the first slot in 48 of 48 replies,
+    so a question that needs two figures could never be answered in one pass. Writing the
+    list out, one line per open slot, shows that all of them belong in the same reply. The
+    program writes only the slot ids, which come from the model's own slot list; every
+    figure, quote and page is still the model's.
+    """
+    entries = ",\n".join("  " + _CLAIM_SHAPE.format(slot_id=slot_id) for slot_id in slot_ids)
+    return (
+        'Reply with ONE JSON object whose only key is "claims": a list with one claim for '
+        "each slot below.\n"
+        '{"claims": [\n' + entries + "\n]}\n"
+        "Leave a slot out of the list when the pages do not show its figure. An empty list "
+        "means the pages show none of the figures."
+    )
+
+
 def build_read_prompt(
     question: str, episode: Episode, record: AgentConfig, reasons: list[str], screen_chars: int
 ) -> str:
@@ -151,7 +181,7 @@ def build_read_prompt(
             snippet(page.text, episode.last_query, share),
             "",
         ]
-    lines += ["", READ_HELP]
+    lines += ["", READ_HELP, reply_shape(open_lookup_slots(episode, record))]
     return "\n".join(lines)
 
 

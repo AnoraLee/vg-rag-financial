@@ -12,6 +12,10 @@ The request is built the same way as `OpenAICompatibleLLMClient.generate` builds
 
 Usage:
     uv run python scripts/09_check_llm.py --llm-config configs/llm_ollama.yaml
+
+A call that gets no reply is printed as "the call failed" and the script still ends with
+status 0, so a notebook cell goes on. With `--strict` it ends with status 1 instead: use that
+where a later step must not start without a working model.
 """
 
 from __future__ import annotations
@@ -87,7 +91,8 @@ def post(url: str, body: dict[str, Any], api_key: str, timeout: float) -> dict[s
         return json.loads(response.read().decode("utf-8"))
 
 
-def one_call(config: LLMConfig, json_mode: bool) -> None:
+def one_call(config: LLMConfig, json_mode: bool) -> bool:
+    """Make one call and print what came back. False when the call got no reply."""
     label = "JSON mode" if json_mode else "plain text"
     started = time.perf_counter()
     try:
@@ -99,7 +104,7 @@ def one_call(config: LLMConfig, json_mode: bool) -> None:
         )
     except (urllib.error.URLError, TimeoutError, ValueError) as error:
         print(f"\n--- {label}: the call failed: {error}")
-        return
+        return False
     seconds = time.perf_counter() - started
     message = (reply.get("choices") or [{}])[0].get("message") or {}
     content = message.get("content") or ""
@@ -116,6 +121,7 @@ def one_call(config: LLMConfig, json_mode: bool) -> None:
     if reasoning:
         show("reasoning: ", reasoning[:300])
     show("answer:    ", content[:700])
+    return True
 
 
 def loaded_context(config: LLMConfig) -> None:
@@ -145,6 +151,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Check how the configured LLM really runs.")
     parser.add_argument("--base-config", default="configs/base.yaml")
     parser.add_argument("--llm-config", default="configs/llm_ollama.yaml")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="End with status 1 when a call gets no reply (default: report it and end with 0).",
+    )
     args = parser.parse_args()
 
     config = load_config(base_config_path=args.base_config, llm_config_path=args.llm_config).llm
@@ -153,10 +164,11 @@ def main() -> None:
         f"max_tokens {config.max_tokens} | thinking off: {config.disable_thinking} | "
         f"num_ctx {config.num_ctx} | repeat_penalty {config.repeat_penalty}"
     )
-    one_call(config, json_mode=True)
-    one_call(config, json_mode=False)
+    replied = [one_call(config, json_mode=True), one_call(config, json_mode=False)]
     if config.provider == "ollama":
         loaded_context(config)
+    if args.strict and not all(replied):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

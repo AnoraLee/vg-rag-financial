@@ -535,9 +535,23 @@ def page_for_claim(payload: dict[str, Any], episode: Episode) -> SourcePage | No
     return holding[0] if len(holding) == 1 else None
 
 
+def action_name(payload: dict[str, Any]) -> str:
+    """Which action a reply asks for.
+
+    The LLM sometimes writes a claim alone, {"slot": ..., "value": ..., "quote": ..., "page": ...},
+    and leaves out "action": "PROPOSE". A reply that names no action but gives a slot and a
+    value is read as that PROPOSE: no other action carries a value, so there is no doubt what
+    was meant. The claim is then checked like any other. A reply that names an action keeps it.
+    """
+    name = str(payload.get("action") or "").strip().upper()
+    if not name and _text(payload, "slot") is not None and payload.get("value") is not None:
+        return "PROPOSE"
+    return name
+
+
 def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> Candidate:
     """Read one LLM reply as an action. Nothing in the episode changes here."""
-    name = str(payload.get("action") or "").strip().upper()
+    name = action_name(payload)
     by_id = episode.decomposition.by_id()
 
     if name == "SEARCH":

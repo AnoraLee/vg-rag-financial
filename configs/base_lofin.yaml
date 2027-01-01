@@ -1,0 +1,30 @@
+# The base settings for runs on the LOFin benchmark: configs/base.yaml with one change, the
+# name of the index. LOFin pages go into their own index so that a search for a LOFin question
+# never returns a FinanceBench page, and the other way round. tests/test_lofin_corpus.py fails
+# if any other line drifts away from configs/base.yaml.
+paths:
+  raw_data: data/raw
+  staged_data: data/staged
+  processed_data: data/processed
+  eval_data: data/eval
+  qdrant_storage: storage/qdrant
+  outputs: outputs
+
+embedder:
+  model_name: BAAI/bge-m3
+  device: cpu
+  dense_dim: 1024
+  batch_size: 8
+  max_length: 4096
+  use_fp16: true
+
+retrieval:
+  collection_name: vg_rag_lofin
+  top_k: 3
+  prefetch_limit: 20
+  use_dense: true
+  use_sparse: true
+  fallback_unfiltered: true
+
+pipeline:
+  max_steps: 3

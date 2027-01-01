@@ -9,6 +9,7 @@ d3: a correction published 20/04/2024 that changes the 2023 figure to 650.
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import Any
 
@@ -33,8 +34,11 @@ from vg_rag.agent import (
     vg_rag_config,
     vote,
 )
+from vg_rag.agent.loop import action_name, slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
+from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt
+from vg_rag.agent.turns import reply_shape
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
 from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
 
@@ -291,6 +295,54 @@ def test_bad_slot_output_is_rejected_by_the_program(payload: dict[str, Any], exp
 
     assert decomposition is None
     assert any(expected in problem for problem in problems), problems
+
+
+def test_an_unknown_answer_id_is_never_replaced_by_the_program() -> None:
+    # The model copies "s4" from a worked example into a list that ends at s3. Only one
+    # figure of that list feeds no formula, but the program still does not pick it.
+    decomposition, problems = parse_decomposition(
+        {"slots": [S1, S2, S3], "answer": "s4"}, ["ABC"]
+    )
+
+    assert decomposition is None
+    assert len(problems) == 1 and "not a declared slot id" in problems[0]
+
+    # An id that is in the list is kept, also when it is not the last figure.
+    kept, _ = parse_decomposition({"slots": [S1, S2, S3], "answer": "s1"}, ["ABC"])
+    assert kept is not None and kept.answer_slot == "s1"
+
+
+def test_the_message_for_an_unknown_answer_id_names_the_missing_formula() -> None:
+    # Seen with qwen3:4b on a growth-rate question: two yearly figures and no formula.
+    decomposition, problems = parse_decomposition({"slots": [S1, S2], "answer": "s4"}, ["ABC"])
+
+    assert decomposition is None
+    assert len(problems) == 1
+    assert "your list only has s1, s2" in problems[0]
+    # The message names the next free id for the missing formula.
+    assert '{"id": "s3", "formula": "...", "unit": ...}' in problems[0]
+    assert 'set "answer" to "s3"' in problems[0]
+
+
+def test_the_slot_trace_ends_with_the_answer_id() -> None:
+    growth, _ = parse_decomposition(SLOTS_GROWTH, ["ABC"])
+    assert growth is not None
+    assert slots_trace(growth).action_taken.endswith("answer=s3")
+
+
+def test_every_worked_example_of_the_prompt_passes_the_program_check() -> None:
+    shown = [json.loads(line) for line in EXAMPLES if line.startswith("{")]
+
+    assert len(shown) == 3
+    for payload in shown:
+        decomposition, problems = parse_decomposition(payload, ["ABC"])
+        assert problems == []
+        assert decomposition is not None
+    # The third example is a change between two years: two lookups and one formula.
+    change, _ = parse_decomposition(shown[2], ["ABC"])
+    assert change is not None
+    assert [slot.is_derived for slot in change.slots] == [False, False, True]
+    assert all(line in build_decompose_prompt("q", ["ABC"]) for line in EXAMPLES if line)
 
 
 def test_decompose_retries_once_and_then_gives_up() -> None:
@@ -613,6 +665,52 @@ def test_invalid_actions_are_ignored_but_still_cost_a_step() -> None:
     assert result.verified is False
 
 
+def bare(slot: str, value: float, page: str, quote: str = QUOTE_D1) -> dict[str, Any]:
+    """A claim the way the LLM often writes it: complete, but without "action": "PROPOSE"."""
+    claim = propose(slot, value, page, quote)
+    del claim["action"]
+    return claim
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"slot": "s1", "value": 680, "quote": QUOTE_D1, "page": "P1"}, "PROPOSE"),
+        ({"slot": "s1", "value": 0}, "PROPOSE"),  # zero is a value
+        ({"slot": "s1"}, ""),  # a slot alone could be a CALC: not guessed
+        ({"value": 680}, ""),
+        ({"slot": "s1", "value": None}, ""),
+        ({"slots": ["s1"], "step": 2}, ""),  # the LLM repeating the state
+        ({"action": "search", "query": "q", "slot": "s1", "value": 1}, "SEARCH"),
+        ({"action": "CALC", "slot": "s3"}, "CALC"),
+    ],
+)
+def test_only_a_reply_with_a_slot_and_a_value_is_read_as_a_propose(
+    payload: dict[str, Any], expected: str
+) -> None:
+    assert action_name(payload) == expected
+
+
+def test_a_claim_written_without_an_action_is_recorded_like_a_propose() -> None:
+    pipeline, _ = react([SLOTS_ONE, SEARCH, bare("s1", 680, "P1"), {"action": "ANSWER"}])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q7b", tau=TAU)
+
+    assert result.steps[2].action_taken == "PROPOSE s1 = 680 tỷ (P1) -> recorded"
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
+
+
+def test_a_reply_without_an_action_and_without_a_value_is_still_ignored() -> None:
+    pipeline, _ = react([SLOTS_ONE, {"slot": "s1"}, {"slots": ["s1"], "step": 2}, {"action": "ANSWER"}])
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "q7c", tau=TAU)
+
+    actions = [step.action_taken for step in result.steps][1:]
+    assert actions[:2] == ["invalid action '': ignored", "invalid action '': ignored"]
+    assert result.verified is False
+
+
 def test_react_refuses_a_question_it_cannot_turn_into_slots() -> None:
     pipeline, _ = react([{"slots": []}, {"oops": 1}])
 
@@ -871,6 +969,26 @@ def test_a_reply_that_cannot_be_carried_out_is_not_a_candidate() -> None:
         "invalid action 'DANCE': ignored | phi 0.00 -> 0.00 | candidate 1 of 3",
         "refused (weak): s1: no claim was proposed",
     ]
+
+
+def test_vg_rag_judges_and_chooses_a_claim_written_without_an_action() -> None:
+    pipeline, _ = guided(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH, SEARCH,
+            SEARCH, bare("s1", 420, "P2", QUOTE_D2), bare("s1", 680, "P1"),
+        ]
+    )  # fmt: skip
+
+    result = pipeline.run("Lợi nhuận sau thuế 2023 của ABC?", "g6b", tau=TAU)
+
+    actions = [step.action_taken for step in result.steps][1:]
+    # The claim from the parent-company page fails a check, the other passes all six: the
+    # verifier's verdict decides between them, exactly as for claims written with the action.
+    assert actions[1].startswith("PROPOSE s1 = 680 tỷ (P1) -> passed all checks")
+    assert actions[1].endswith("candidate 3 of 3")
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
 
 
 def test_a_verified_slot_keeps_its_claim() -> None:
@@ -1249,6 +1367,37 @@ def test_retry_on_reject_keeps_a_slot_that_already_passed() -> None:
     assert REJECTED + "s2: failed scope; s3: cannot be computed from its operands" in llm.prompts[2]
     assert "| consolidated | wanted unit: tỷ đồng -> verified: 680 tỷ" in llm.prompts[3]
     assert "the best claim failed scope" in llm.prompts[3]
+    # The reply shape of the second pass asks only for the slot that is still open.
+    shape = llm.prompts[3].split('{"claims": [')[1]
+    assert '{"slot": "s2", "value": <number>' in shape and '"slot": "s1"' not in shape
+
+
+def test_the_reading_prompt_spells_out_one_claim_line_for_every_open_slot() -> None:
+    pipeline, llm = single_pass([SLOTS_GROWTH, FROM_CONSOLIDATED])
+
+    pipeline.run(QUESTION, "t6b", tau=TAU)
+
+    prompt = llm.prompts[1]
+    assert prompt.count('{"claims": [') == 1
+    shape = prompt.split('{"claims": [')[1]
+    # One line for each lookup slot, in the order of the slot list; none for the derived slot.
+    assert shape.index('{"slot": "s1", "value": <number>') < shape.index('{"slot": "s2", "value": <number>')
+    assert '"slot": "s3"' not in shape
+    assert "Write one claim for EACH lookup slot" in prompt
+    assert reply_shape(["s1"]).count('"slot"') == 1
+
+
+def test_one_bare_claim_fills_one_slot_only() -> None:
+    """What qwen3:4b wrote before the reply shape was spelled out: one claim, no list."""
+    pipeline, _ = single_pass([SLOTS_GROWTH, propose("s1", 680, "P1")], final_check=False)
+
+    result = pipeline.run(QUESTION, "t6c", tau=TAU)
+
+    assert result.verified is False
+    assert actions(result)[-2:] == [
+        "PASS 1 | PROPOSE s1 = 680 tỷ (P1) -> recorded",
+        "refused (weak): s2: no claim was proposed",
+    ]
 
 
 def test_retry_on_reject_stays_inside_the_budget() -> None:
