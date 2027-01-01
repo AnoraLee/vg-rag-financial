@@ -1,4 +1,4 @@
-"""Colab setup and reporting used by notebooks/baselines.ipynb."""
+"""Colab setup and reporting used by notebooks/compare_rag_methods.ipynb."""
 
 from __future__ import annotations
 

@@ -163,8 +163,10 @@ def page_from_chunk(
     """
     meta = chunk.metadata
     has_page = meta.page is not None
+    # FinQA indexes several independently citable rows/sentences on each physical page.
+    doc_id = chunk.chunk_id if meta.dataset == "finqa" or not has_page else meta.doc_id
     return SourcePage(
-        doc_id=meta.doc_id if has_page else chunk.chunk_id,
+        doc_id=doc_id,
         page=meta.page if has_page else 1,
         text=chunk.text,
         ticker=meta.company,

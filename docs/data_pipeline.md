@@ -54,6 +54,8 @@ Hai tập `test_100` dùng 100 câu từ phần test công khai của mỗi ngu�
 
 Chạy tại máy cá nhân cho FinQA, hoặc thay `finqa` bằng `tatqa` cho TAT-QA.
 
+Với FinQA, tác tử mở lại trích dẫn theo ID của từng dòng bảng hoặc câu văn và giữ số trang gốc. Với TAT-QA, baseline một lượt chấm được trên cả 100 câu. Các phương pháp slot có kiểm chứng cần thông tin công ty và phạm vi báo cáo có nguồn đối chiếu. Corpus hiện thiếu hai trường này, nên trình chạy dừng trước khi gọi mô hình. Khi báo cáo, ghi các cấu hình đó là **N/A**.
+
 ```bash
 uv run vg-rag prepare --dataset finqa
 uv run vg-rag index --dataset finqa

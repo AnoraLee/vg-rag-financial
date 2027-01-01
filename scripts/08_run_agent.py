@@ -240,6 +240,12 @@ def main() -> None:
         )
         for chunk in chunks
     ]
+    unchecked = args.mode in {"single_pass", "hirec"} and args.no_final_check
+    if args.dataset == "tatqa" and not unchecked and not any(p.ticker and p.scope for p in index_pages):
+        raise SystemExit(
+            "TAT-QA excerpts lack the company and reporting scope required by the slot verifier. "
+            "Use the baseline preset for this corpus or supply sourced metadata before a checked run."
+        )
     max_steps = args.max_steps or DEFAULT_STEPS.get(args.mode, 0)
     label = args.mode
     if args.mode == "single_pass":

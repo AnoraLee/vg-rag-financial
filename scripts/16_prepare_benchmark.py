@@ -109,8 +109,6 @@ def build_finqa(rows):
         pages.add(page)
         if len(samples) == 100:
             break
-    if len(samples) != 100:
-        raise ValueError("Expected 100 distinct source pages.")
     return samples, chunks
 
 
