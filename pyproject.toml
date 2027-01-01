@@ -46,7 +46,7 @@ default_dataset = "financebench"
 default_split = "dev"
 default_llm = "ollama"
 default_suite = [
-    "vg_rag",
+    "vg_rag_t9_n2",
     "single_pass_slots",
     "react",
     "retry_on_reject",

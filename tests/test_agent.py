@@ -556,6 +556,36 @@ def test_a_repeated_search_does_not_beat_a_candidate_that_can_be_carried_out() -
     ]
 
 
+def test_repeated_failed_claim_yields_to_open_and_corrected_quote() -> None:
+    bad = propose("s1", 680, "P1", "$680")
+    open_page = {"action": "OPEN", "page": "P1"}
+    pipeline, llm = guided(
+        [SLOTS_ONE, SEARCH, SEARCH, bad, bad, bad, open_page, bad, propose("s1", 680, "P1")],
+        max_steps=9,
+        candidates=2,
+    )
+    result = pipeline.run(QUESTION, "repeat-quote", tau=TAU)
+    assert "failed quote" in result.steps[2].action_taken
+    assert "Add $ only if the page shows it" in llm.prompts[5]
+    assert result.steps[3].action_taken.startswith("OPEN P1")
+    assert "candidate 2 of 2" in result.steps[4].action_taken
+    assert result.verified and result.final_numeric == 680
+    assert result.num_steps == 9
+
+
+def test_guided_can_fill_six_lookup_slots_after_a_search() -> None:
+    ids = [f"s{i}" for i in range(1, 7)]
+    slots = [dict(S1, id=key) for key in ids]
+    slots.append({"id": "s7", "formula": " + ".join(ids), "unit": "tỷ"})
+    replies = [{"slots": slots, "answer": "s7"}, SEARCH, SEARCH]
+    for key in ids:
+        replies.extend([propose(key, 680, "P1"), SEARCH])
+    pipeline, _ = guided(replies, max_steps=9, candidates=2)
+    result = pipeline.run(QUESTION, "six-lookups", tau=TAU)
+    assert result.verified and result.final_numeric == 6 * 680
+    assert result.num_steps == 1 + 7 * 2
+
+
 def test_the_page_that_is_open_is_not_opened_again() -> None:
     open_p1 = {"action": "OPEN", "page": "P1"}
     pipeline, _ = guided(

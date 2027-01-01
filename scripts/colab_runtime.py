@@ -14,7 +14,9 @@ from pathlib import Path
 
 import yaml
 
-SPLITS = {"financebench": ("numeric", "dev", "test"), "lofin": ("numeric_50",)}
+from vg_rag.naming import build_run_name, infer_split_from_eval_path
+
+SPLITS = {"financebench": ("numeric", "dev", "test"), "lofin": ("numeric_50",), "finqa": ("test_100",), "tatqa": ("test_100",)}
 
 
 def run(*args, **kwargs):
@@ -34,13 +36,15 @@ def _build_index(dataset, py, bundle, chunks, config):
             "data/eval/financebench_dev.jsonl",
             "data/eval/financebench_test.jsonl",
         )
-    else:
+    elif dataset == "lofin":
         run("uv", "pip", "install", "--python", py, "pymupdf", "gdown")
         run("bash", "scripts/lofin_prepare.sh", env={**os.environ, "PY": str(py)})
         report = json.loads(Path("data/processed/lofin_corpus_report.json").read_text())
         if report["documents_missing"] or report["documents_unreadable"]:
             raise RuntimeError("Corpus LOFin thiếu PDF. Xem danh sách trong báo cáo.")
-    fixed = "financebench_numeric" if dataset == "financebench" else "lofin_numeric_50"
+    else:
+        run("vg-rag", "prepare", "--dataset", dataset)
+    fixed = f"{dataset}_{SPLITS[dataset][0]}"
     run("git", "diff", "--exit-code", "HEAD", "--", f"data/eval/fixed_sets/{fixed}.json")
     for split in SPLITS[dataset]:
         shutil.copy2(f"data/eval/{dataset}_{split}.jsonl", bundle)
@@ -63,6 +67,8 @@ def _build_index(dataset, py, bundle, chunks, config):
 def prepare_corpus(dataset, split, py, workspace, out, commit):
     base = "configs/base_lofin.yaml" if dataset == "lofin" else "configs/base.yaml"
     cfg = yaml.safe_load(Path(base).read_text())
+    if dataset in {"finqa", "tatqa"}:
+        cfg["retrieval"]["collection_name"] = f"vg_rag_{dataset}"
     bundle = Path("/content/vg_rag_cache") / commit / dataset
     bundle.mkdir(parents=True, exist_ok=True)
     cfg["paths"].update(
@@ -150,8 +156,9 @@ def start_ollama(model, llm_config, ollama_version, py, config, out, commit, eva
 
 
 def evaluate_method(name, *, dataset, eval_file, config, manifest, llm_config, out, full_run, py):
-    trace = out / "runs" / f"{name}.jsonl"
-    summary = out / "reports" / f"{name}.json"
+    run_id = build_run_name(dataset, infer_split_from_eval_path(eval_file, dataset), name, os.environ["LLM_MODEL"])
+    trace = out / "runs" / f"{run_id}.jsonl"
+    summary = out / "reports" / f"{run_id}.json"
     if full_run or not (trace.exists() and summary.exists()):
         extra = ["--base-config", config]
         if name in {"closed_book", "oracle"}:
@@ -168,7 +175,7 @@ def evaluate_method(name, *, dataset, eval_file, config, manifest, llm_config, o
             "--llm",
             llm_config,
             "--run-name",
-            name,
+            run_id,
             *limit,
             "--",
             *extra,

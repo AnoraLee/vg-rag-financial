@@ -10,12 +10,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from vg_rag.config import load_config
 from vg_rag.eval.naming import (
     build_comparison_report_name,
     build_run_name,
     infer_split_from_eval_path,
+    parse_run_name,
     sanitize_slug,
 )
 
@@ -55,17 +55,12 @@ def _resolve_model_name(llm_config: str, model_override: str | None, root: Path)
     """Resolve the model name without requiring network or Ollama access."""
     if model_override and model_override.strip():
         return model_override.strip()
-    cfg_path = Path(llm_config)
-    if not cfg_path.is_absolute():
-        cfg_path = root / cfg_path
-    env_model = os.environ.get("LLM_MODEL", "").strip()
-    if env_model and cfg_path.name == "llm_ollama.yaml":
-        return env_model
-    if cfg_path.is_file():
-        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("model"), str) and data["model"].strip():
-            return data["model"].strip()
-    return cfg_path.stem
+    return load_config(
+        base_config_path=root / "configs/base.yaml",
+        llm_config_path=root / llm_config,
+        verifier_config_path=root / "configs/verifier_rules.yaml",
+        env_file=root / ".env",
+    ).llm.model
 
 
 def build_preset_command(
@@ -120,6 +115,9 @@ def _exec(cmd: list[str], cwd: Path, model_override: str | None = None) -> int:
 
 def _cmd_prepare(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> int:
     dataset = args.dataset or settings.get("default_dataset", "financebench")
+    if dataset in {"finqa", "tatqa"}:
+        cmd = [sys.executable, str(root / "scripts" / "16_prepare_benchmark.py"), dataset]
+        return _exec(cmd + (["--offline"] if args.skip_crawl else []), root)
     if not args.skip_crawl:
         crawl_cmd = [
             sys.executable,
@@ -275,7 +273,8 @@ def _cmd_run(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> 
             "--runs",
             *finished_runs,
         ]
-        _exec(cmp_cmd, root)
+        comparison_status = _exec(cmp_cmd, root)
+        return exit_code or comparison_status
     return exit_code
 
 
@@ -301,13 +300,12 @@ def _cmd_compare(args: argparse.Namespace, settings: dict[str, Any], root: Path)
                 tag_slug = sanitize_slug(args.tag, allow_underscore=False)
                 matched = sorted(runs_dir.glob(f"{ds_slug}__{sp_slug}__*__{model_slug}__{tag_slug}.jsonl"))
             else:
-                matched = sorted(runs_dir.glob(f"{ds_slug}__{sp_slug}__*__{model_slug}*.jsonl"))
+                matched = sorted(runs_dir.glob(f"{ds_slug}__{sp_slug}__*__{model_slug}.jsonl"))
             if not matched and not args.model and not args.tag:
-                matched = sorted(runs_dir.glob(f"{ds_slug}__{sp_slug}__*.jsonl"))
-            if not matched and not args.model and not args.tag:
-                matched = sorted(runs_dir.glob(f"{split}_*.jsonl"))
-            if not matched and not args.model and not args.tag:
-                matched = sorted(runs_dir.glob(f"*_{split}*.jsonl"))
+                for pattern in (f"{split}_*.jsonl", f"*_{split}*.jsonl"):
+                    matched = sorted(p for p in runs_dir.glob(pattern) if parse_run_name(p.stem) is None)
+                    if matched:
+                        break
         runs = [str(p.relative_to(root)) for p in matched]
 
     if not runs:
@@ -385,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_prep = sub.add_parser("prepare", aliases=["data"], help="Crawl and prepare datasets.")
-    p_prep.add_argument("--dataset", choices=["financebench", "vietfintab", "ocr_annual_financials", "all"])
+    p_prep.add_argument("--dataset", choices=["financebench", "finqa", "tatqa", "vietfintab", "ocr_annual_financials", "all"])
     p_prep.add_argument("--tickers", nargs="*")
     p_prep.add_argument("--years", nargs="*", type=int)
     p_prep.add_argument("--max-tables", type=int, default=200)

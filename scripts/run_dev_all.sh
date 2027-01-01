@@ -3,7 +3,7 @@
 #
 #   bash scripts/run_dev_all.sh                 # all of them, the most important first
 #   bash scripts/run_dev_all.sh vg_rag react    # only these
-#   VG_QUOTE_MATCH=loose PREFIX=loose bash scripts/run_dev_all.sh vg_rag   # a variant, kept apart
+#   VG_QUOTE_MATCH=loose TAG=loose bash scripts/run_dev_all.sh vg_rag   # a variant, kept apart
 #   DATASET=lofin EVAL_FILE=data/eval/lofin_numeric_50.jsonl BASE_CONFIG=configs/base_lofin.yaml \
 #     PREFIX=lofin50 bash scripts/run_dev_all.sh vg_rag react   # another question set and index
 #
@@ -38,9 +38,10 @@ TAG=${TAG:-}
 SAVE_DIR=${SAVE_DIR:-}  # a folder outside this machine; empty: keep results here only
 SAVE_EVERY=${SAVE_EVERY:-120}  # seconds between two copies while a run is going
 
-MODEL_RAW=${LLM_MODEL:-$(sed -n 's/^model:[ ]*//p' "$LLM_CONFIG" | head -n 1 | tr -d '\r"' | xargs)}
-[ -n "$MODEL_RAW" ] || MODEL_RAW=$(basename "$LLM_CONFIG" .yaml)
-MODEL_SLUG=$(printf '%s' "$MODEL_RAW" | tr '[:upper:]' '[:lower:]' | sed -E 's#[:/_[:space:]]+#-#g; s#[^a-z0-9.-]+#-#g; s#-+#-#g; s#^[.-]+##; s#[.-]+$##')
+MODEL_SLUG=$(uv run python -c 'import sys
+from vg_rag.config import load_config
+from vg_rag.naming import sanitize_slug
+print(sanitize_slug(load_config(llm_config_path=sys.argv[1]).llm.model, allow_underscore=False))' "$LLM_CONFIG") || exit 1
 EVAL_STEM=$(basename "$EVAL_FILE" .jsonl)
 SPLIT=${EVAL_STEM#"${DATASET}_"}
 TAG_SLUG=""
@@ -87,7 +88,7 @@ restore_run() {  # bring back a run that was saved from a machine that is gone
   echo "    restored $(($(wc -l < "outputs/runs/$run.jsonl"))) finished questions of $run from $SAVE_DIR"
 }
 
-ORDER=(vg_rag single_pass_slots react retry_on_reject self_eval voting hirec
+ORDER=(vg_rag_t9_n2 single_pass_slots react retry_on_reject self_eval voting hirec
   single_pass_slots_unchecked closed_book oracle single_pass single_pass_verified verify_loop)
 
 if [ "$#" -gt 0 ]; then NAMES=("$@"); else NAMES=("${ORDER[@]}"); fi

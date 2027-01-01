@@ -611,6 +611,11 @@ def prepare(payload: dict[str, Any], episode: Episode, config: AgentConfig) -> C
             doc_id=page.doc_id,
             page=page.page,
         )
+        if config.guided and claim in episode.claims.get(slot.slot_id, []):
+            return Candidate(name, problem=(
+                f"PROPOSE {slot.slot_id}: identical claim already recorded. "
+                "Correct the evidence, OPEN a page, or work on another slot."
+            ))
         return Candidate(name, slot=slot, page=page, claim=claim)
 
     if name == "CALC":

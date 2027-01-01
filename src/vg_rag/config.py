@@ -148,7 +148,7 @@ def load_config(
         embedder_cfg.device = env.EMBEDDER_DEVICE
 
     retrieval_cfg = RetrievalConfig(**base_data.get("retrieval", {}))
-    if base_config_path is None and dataset in {"vietfintab", "ocr_annual_financials"}:
+    if base_config_path is None and dataset in {"vietfintab", "ocr_annual_financials", "finqa", "tatqa"}:
         retrieval_cfg.collection_name = f"vg_rag_{dataset}"
     pipeline_cfg = PipelineConfig(**base_data.get("pipeline", {}))
     paths_cfg = PathsConfig(**base_data.get("paths", {}))

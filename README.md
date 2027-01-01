@@ -8,6 +8,8 @@ Mở [notebook thực nghiệm](notebooks/baselines.ipynb), chọn GPU và đặ
 
 Để chạy đủ tập, đặt `FULL_RUN = True`, chạy lại ô tham số rồi ô “Chạy và xem kết quả”. Mặc định notebook so sánh VG-RAG, single-pass có kiểm chứng và ReAct trên cùng tập. Có thể đổi `METHODS` để thêm đối chứng, hoặc chọn LOFin với `DATASET = "lofin"`, `SPLIT = "numeric_50"`.
 
+Hai bộ bổ sung dùng cùng notebook. Chọn `DATASET = "finqa"` hoặc `DATASET = "tatqa"`, đặt `SPLIT = "test_100"`. Mỗi tập có 100 câu số cố định. Đưa `"baseline"` vào `METHODS` khi cần so sánh với RAG một lượt. [Cách chọn câu, đơn vị và bằng chứng](docs/data_pipeline.md#finqa-và-tat-qa)
+
 Google Drive lưu chỉ mục cùng dữ liệu đã chuẩn bị và kết quả theo commit, bộ dữ liệu, tập câu hỏi, mô hình và nhãn lượt chạy. Giữ nguyên cấu hình để tiếp tục sau khi ngắt phiên. Đổi `RUN_LABEL` khi cần đo lại độc lập. Kết thúc phiên GPU sau khi lấy kết quả.
 
 ### Fine-tune Qwen3-14B
@@ -29,9 +31,9 @@ uv run vg-rag prepare --dataset financebench
 uv run vg-rag index --dataset financebench --device cpu
 uv run vg-rag check-llm
 uv run vg-rag run baseline --split dev
-uv run vg-rag run vg_rag single_pass_slots react --split dev
+uv run vg-rag run vg_rag_t9_n2 single_pass_slots react --split dev
 uv run vg-rag compare --split dev
-uv run vg-rag trace vg_rag --split dev --only W,R
+uv run vg-rag trace vg_rag_t9_n2 --split dev --only W,R
 ```
 
 ## Đọc dự án

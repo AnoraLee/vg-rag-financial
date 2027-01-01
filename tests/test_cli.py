@@ -133,6 +133,10 @@ def test_cli_compare_and_trace_resolve_canonical_runs(
     runs_dir.mkdir(parents=True)
     run_file = runs_dir / "financebench__dev__baseline__qwen3-14b.jsonl"
     run_file.write_text("", encoding="utf-8")
+    variant = run_file.with_stem(run_file.stem + "__loose")
+    variant.touch()
+    other_model = runs_dir / "financebench__dev__baseline__qwen3-4b.jsonl"
+    other_model.touch()
 
     captured: list[list[str]] = []
     monkeypatch.setattr("vg_rag.cli.find_repo_root", lambda start=None: tmp_path)
@@ -151,8 +155,12 @@ def test_cli_compare_and_trace_resolve_canonical_runs(
     assert main(["compare", "--split", "dev"]) == 0
     cmp_cmd = captured[-1]
     assert str(run_file.relative_to(tmp_path)) in cmp_cmd
+    assert str(variant.relative_to(tmp_path)) not in cmp_cmd
+    assert str(other_model.relative_to(tmp_path)) not in cmp_cmd
 
     assert main(["trace", "baseline", "--split", "dev", "--only", "W"]) == 0
     tr_cmd = captured[-1]
     assert tr_cmd[tr_cmd.index("--run") + 1] == str(run_file.relative_to(tmp_path))
+    run_file.unlink()
+    assert main(["compare", "--split", "dev"]) == 1
 

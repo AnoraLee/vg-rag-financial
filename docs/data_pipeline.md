@@ -44,3 +44,20 @@ Không có token vẫn tải được các bộ công khai, nhưng dễ gặp gi
 - **VietFinTab và OCR Annual Financials** cung cấp bảng và văn bản tiếng Việt để thử nhập liệu và truy hồi. Hai nguồn này chưa có tập hỏi đáp đi kèm trong kho mã.
 
 Khi có `manifest.json`, bước làm sạch chỉ đọc các tệp đã chọn ở lượt tải đó. Thư mục cũ thiếu manifest vẫn dùng được với các tệp có sẵn. Lệnh index và run tự chọn collection theo dataset. Nếu từng lập chỉ mục tiếng Việt vào collection dùng chung, hãy lập lại chỉ mục cho dataset tương ứng trước khi chạy.
+
+## FinQA và TAT-QA
+
+Hai tập `test_100` dùng 100 câu từ phần test công khai của mỗi nguồn. Script sắp ID bằng SHA-256, chọn tối đa một câu cho mỗi trang FinQA hoặc ngữ cảnh TAT-QA và lưu danh sách ID ở `data/eval/fixed_sets/`. Mỗi bộ có collection Qdrant riêng. Chỉ bảng và văn bản nguồn được lập chỉ mục.
+
+- **FinQA** chọn đáp án số có thể đọc trực tiếp và khớp với kết quả chương trình trong sai số làm tròn. Câu hỏi có thêm mã công ty và năm báo cáo. Script loại các báo cáo nằm trong bộ LOFin 50 vì 48 câu LOFin có nguồn gốc FinQA. Bằng chứng được ánh xạ tới dòng bảng hoặc câu văn. [FinQA, Chen và cộng sự](https://github.com/czyssrs/FinQA)
+- **TAT-QA** chọn câu số học có đáp án số và vị trí bằng chứng. Câu hỏi và đoạn nguồn dùng chung mã ngữ cảnh vì đề gốc tham chiếu một bảng cụ thể. Nếu nhãn có thang đo, câu hỏi yêu cầu trả lời theo thang đó. Bằng chứng được chấm ở mức bảng hoặc đoạn văn. Nguồn dữ liệu của Zhu và cộng sự dùng [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [TAT-QA](https://github.com/NExTplusplus/TAT-QA)
+
+Chạy tại máy cá nhân cho FinQA, hoặc thay `finqa` bằng `tatqa` cho TAT-QA.
+
+```bash
+uv run vg-rag prepare --dataset finqa
+uv run vg-rag index --dataset finqa
+uv run vg-rag run baseline --dataset finqa --split test_100
+```
+
+Báo cáo riêng từng tập theo đúng, sai, từ chối và giây/câu. Hai tập dùng chỉ số đúng số của dự án. Phép đo TAT-QA cho sẵn thang trả lời và mã ngữ cảnh, còn FinQA giới hạn kho tìm kiếm ở các trang được chọn. Khi so trước và sau fine-tune, giữ nguyên danh sách ID, chỉ mục, prompt và quy tắc chấm. Dành các tập này cho đánh giá cuối.

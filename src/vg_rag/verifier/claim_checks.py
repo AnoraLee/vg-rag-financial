@@ -441,7 +441,8 @@ FEEDBACK: dict[str, tuple[str, str]] = {
     ),
     "quote": (
         "The quote is not on the cited page word for word.",
-        "OPEN the page again and copy the quote exactly.",
+        "Copy the line containing the figure from the cited page. Keep its printed punctuation "
+        "and currency symbols. Add $ only if the page shows it. OPEN the page if the line is hidden.",
     ),
     "num": (
         "The number does not appear in the quote.",

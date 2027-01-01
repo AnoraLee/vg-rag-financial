@@ -64,6 +64,8 @@ from vg_rag.schemas import RAGResult, StepTrace
 # FinanceBench is made of US filings (10-K, 10-Q, 8-K), whose statements are consolidated.
 DATASET_SETTINGS = {
     "financebench": {"number_locale": "en", "default_scope": "consolidated"},
+    "tatqa": {"number_locale": "en", "default_scope": None},
+    "finqa": {"number_locale": "en", "default_scope": "consolidated"},
     # LOFin is made of the same kind of US filings.
     "lofin": {"number_locale": "en", "default_scope": "consolidated"},
 }

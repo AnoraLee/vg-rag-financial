@@ -273,7 +273,7 @@ def test_claim_citing_a_page_that_is_not_in_the_corpus() -> None:
 
 def test_feedback_lines_follow_the_fixed_order() -> None:
     lines = feedback_lines(S1, ["scope", "quote", "num"])
-    assert [line.split("Next: ")[1].split(" ")[0] for line in lines] == ["OPEN", "Choose", "SEARCH"]
+    assert [line.split("Next: ")[1].split(" ")[0] for line in lines] == ["Copy", "Choose", "SEARCH"]
 
 
 def test_phi_and_open_failures_on_the_running_example() -> None:

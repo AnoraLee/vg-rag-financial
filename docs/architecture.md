@@ -30,6 +30,8 @@ flowchart TD
 | `baseline`, `multistep`, `single_pass_verified`, `verify_loop` | `scripts/03` hoặc `04` → `pipeline/` | Sinh bản nháp đầy đủ. Hai preset cuối kiểm tra R1–R5. Khi hết bước, verify_loop có thể xuất bản nháp còn vi phạm. |
 | `closed_book`, `oracle` | `scripts/06_run_extra_baselines.py` | Đo khả năng trả lời khi chỉ có câu hỏi hoặc khi được cấp sẵn bằng chứng vàng. |
 
+Notebook và bộ chạy mặc định dùng `vg_rag_t9_n2`. Sau một lần tách slot, tác tử có tối đa 9 bước và xét 2 ứng viên mỗi bước (tối đa 19 lần gọi mô hình). Mỗi bước chỉ thực hiện một thao tác. Một câu cần 6 số nguồn và 1 lần tìm kiếm cần ít nhất 7 bước. Preset `vg_rag` giữ cấu hình 6 bước × 3 ứng viên để đối chiếu. Vòng lặp có kiểm chứng bỏ qua đề xuất đã ghi có cùng slot, số, đơn vị, trang và trích dẫn. Đổi trích dẫn vẫn cho phép kiểm tra lại.
+
 FinanceBench và LOFin hiện chạy với khóa thời điểm tắt. Khi cung cấp ngày công bố và mốc hỏi, môi trường chỉ cho thấy các trang đã công bố trước hoặc tại mốc đó.
 
 ## Trách nhiệm của từng thư mục
