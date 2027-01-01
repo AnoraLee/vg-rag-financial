@@ -18,6 +18,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from collections.abc import Iterable
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -49,9 +50,9 @@ def fixed_order(groups: Mapping[str, Sequence[str]], seed: str) -> list[str]:
     """
     keyed: list[tuple[Fraction, str, str]] = []
     for name in sorted(groups):
-        ids = sorted(set(groups[name]), key=lambda qid: (hash_key(seed, qid), qid))
-        for rank, qid in enumerate(ids):
-            keyed.append((Fraction(2 * rank + 1, 2 * len(ids)), hash_key(seed, qid), qid))
+        ids = sorted((hash_key(seed, qid), qid) for qid in set(groups[name]))
+        for rank, (digest, qid) in enumerate(ids):
+            keyed.append((Fraction(2 * rank + 1, 2 * len(ids)), digest, qid))
     keyed.sort()
     ordered = [qid for _, _, qid in keyed]
     if len(set(ordered)) != len(ordered):
@@ -71,15 +72,11 @@ def parse_gold_number(value: Any) -> float | None:
 
 def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
     """Read a JSONL file into a list of dicts, skipping empty lines."""
-    rows: list[dict[str, Any]] = []
     with Path(path).open("r", encoding="utf-8") as fh:
-        for line in fh:
-            if line.strip():
-                rows.append(json.loads(line))
-    return rows
+        return [json.loads(line) for line in fh if line.strip()]
 
 
-def write_jsonl(path: str | Path, rows: Sequence[Mapping[str, Any]]) -> None:
+def write_jsonl(path: str | Path, rows: Iterable[Mapping[str, Any]]) -> None:
     """Write dicts as JSONL with LF line ends."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -90,7 +87,8 @@ def write_jsonl(path: str | Path, rows: Sequence[Mapping[str, Any]]) -> None:
 
 def file_sha256(path: str | Path) -> str:
     """SHA-256 of a file, to record exactly which input a set was built from."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with Path(path).open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 # --------------------------------------------------------------------------------------------

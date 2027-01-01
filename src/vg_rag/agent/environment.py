@@ -73,6 +73,16 @@ def documents_for(slot: Slot, pages: Iterable[SourcePage]) -> list[str]:
     return list(documents)
 
 
+def first_pages(pages: Iterable[SourcePage]) -> list[SourcePage]:
+    """Lowest numbered page per document, in document discovery order."""
+    first: dict[str, SourcePage] = {}
+    for page in pages:
+        previous = first.get(page.doc_id)
+        if previous is None or page.page < previous.page:
+            first[page.doc_id] = page
+    return list(first.values())
+
+
 class Environment(Protocol):
     """What the agent can do to the corpus."""
 
@@ -141,12 +151,7 @@ class InMemoryEnvironment:
         return documents_for(slot, self._pages)
 
     def document_summaries(self) -> list[SourcePage]:
-        first_by_doc: dict[str, SourcePage] = {}
-        for page in self._pages:
-            prev = first_by_doc.get(page.doc_id)
-            if prev is None or page.page < prev.page:
-                first_by_doc[page.doc_id] = page
-        return list(first_by_doc.values())
+        return first_pages(self._pages)
 
 
 def page_from_chunk(
@@ -273,11 +278,4 @@ class RetrieverEnvironment:
     def document_summaries(self) -> list[SourcePage]:
         if self._index_pages is None:
             return []
-        first_by_doc: dict[str, SourcePage] = {}
-        for page in self._index_pages:
-            if not is_visible(page, self.tau):
-                continue
-            prev = first_by_doc.get(page.doc_id)
-            if prev is None or page.page < prev.page:
-                first_by_doc[page.doc_id] = page
-        return list(first_by_doc.values())
+        return first_pages(page for page in self._index_pages if is_visible(page, self.tau))

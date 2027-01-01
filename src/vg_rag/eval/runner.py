@@ -10,6 +10,8 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 from tqdm import tqdm
 
+from vg_rag.config import LLMConfig
+from vg_rag.naming import build_run_name, infer_split_from_eval_path
 from vg_rag.schemas import EvalSample, RAGResult
 
 from .metrics import summarize_results
@@ -18,6 +20,19 @@ from .selective import selective_summary
 
 class PipelineProtocol(Protocol):
     def run(self, question: str, sample_id: str = "", **kwargs: Any) -> RAGResult: ...
+
+
+def describe_run(
+    dataset: str, method: str, llm: LLMConfig, eval_path: Path, *,
+    run_name: str | None, tag: str | None, limit: int | None,
+) -> tuple[str, dict[str, Any]]:
+    """Use the same split and model in the output filename and report metadata."""
+    split = infer_split_from_eval_path(eval_path, dataset)
+    name = run_name or build_run_name(dataset, split, method, llm.model, tag)
+    return name, {
+        "dataset": dataset, "split": split, "method": method, "model": llm.model,
+        "provider": llm.provider, "eval_file": str(eval_path), "limit": limit, "tag": tag,
+    }
 
 
 def save_results_jsonl(results: list[RAGResult], path: str | Path) -> None:

@@ -11,12 +11,11 @@ from pathlib import Path
 
 from vg_rag.config import load_config
 from vg_rag.eval import (
-    build_run_name,
     format_summary_markdown,
-    infer_split_from_eval_path,
     run_evaluation,
 )
-from vg_rag.eval.selective import format_selective_table, selective_summary
+from vg_rag.eval.runner import describe_run
+from vg_rag.eval.selective import format_selective_table
 from vg_rag.ingestion import load_chunks_jsonl, load_eval_samples_jsonl
 from vg_rag.ingestion.loaders import _try_parse_numeric
 from vg_rag.llm import OpenAICompatibleLLMClient
@@ -71,24 +70,10 @@ def main() -> None:
     if args.limit is not None:
         samples = samples[: args.limit]
 
-    split = infer_split_from_eval_path(eval_path, args.dataset)
-    run_name = args.run_name or build_run_name(
-        dataset=args.dataset,
-        split=split,
-        method=args.mode,
-        model=cfg.llm.model,
-        tag=args.tag,
+    run_name, run_metadata = describe_run(
+        args.dataset, args.mode, cfg.llm, eval_path,
+        run_name=args.run_name, tag=args.tag, limit=args.limit,
     )
-    run_metadata = {
-        "dataset": args.dataset,
-        "split": split,
-        "method": args.mode,
-        "model": cfg.llm.model,
-        "provider": cfg.llm.provider,
-        "eval_file": str(eval_path),
-        "limit": args.limit,
-        "tag": args.tag,
-    }
     llm = OpenAICompatibleLLMClient(cfg.llm)
 
     pipeline: ClosedBookPipeline | OracleRetrievalPipeline
@@ -110,7 +95,7 @@ def main() -> None:
             gold_chunks=gold_chunks,
         )
 
-    results, summary = run_evaluation(
+    _, summary = run_evaluation(
         pipeline=pipeline,
         samples=samples,
         run_name=run_name,
@@ -119,7 +104,7 @@ def main() -> None:
     )
 
     print(format_summary_markdown(summary, title=f"{args.mode} run: {run_name}"))
-    print(format_selective_table([(run_name, selective_summary(samples, results))]))
+    print(format_selective_table([(run_name, summary["selective"])]))
     out_root = Path(cfg.paths.outputs)
     print(
         f"[06] Saved outputs -> {out_root / 'runs' / f'{run_name}.jsonl'}, "

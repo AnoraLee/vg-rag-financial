@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from functools import lru_cache
 
-from vg_rag.indexing.embedder import EmbedderProtocol, HybridVector
+from vg_rag.config import AppConfig
+from vg_rag.indexing.embedder import BGEM3Embedder, EmbedderProtocol, HybridVector
 from vg_rag.indexing.qdrant_store import QdrantHybridStore
 from vg_rag.schemas import RetrievalFilter, RetrievedChunk
 
@@ -68,3 +71,17 @@ class HybridRetriever:
             if hits:
                 return hits
         return []
+
+
+@contextmanager
+def open_retriever(cfg: AppConfig) -> Iterator[HybridRetriever]:
+    """Open the configured local index and release the embedder even if evaluation fails."""
+    embedder = BGEM3Embedder(
+        model_name=cfg.embedder.model_name,
+        device=cfg.embedder.device,
+        batch_size=cfg.embedder.batch_size,
+        max_length=cfg.embedder.max_length,
+        use_fp16=cfg.embedder.use_fp16,
+    )
+    with closing(embedder), QdrantHybridStore(path=cfg.paths.qdrant_storage) as store:
+        yield HybridRetriever(embedder, store, **cfg.retrieval.model_dump())

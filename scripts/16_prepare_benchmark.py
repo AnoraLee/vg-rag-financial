@@ -175,8 +175,8 @@ def main():
     name = f"{dataset}_test_100"
     if len({s.sample_id for s in samples}) != 100:
         raise ValueError(f"Expected 100 unique questions for {dataset}.")
-    write_jsonl(f"data/eval/{name}.jsonl", [s.model_dump() for s in samples])
-    write_jsonl(f"data/processed/{dataset}_chunks.jsonl", [c.model_dump() for c in chunks])
+    write_jsonl(f"data/eval/{name}.jsonl", (s.model_dump() for s in samples))
+    write_jsonl(f"data/processed/{dataset}_chunks.jsonl", (c.model_dump() for c in chunks))
     url, digest = SOURCES[dataset]
     manifest = {
         "name": name,

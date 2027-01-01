@@ -6,9 +6,11 @@ VG-RAG trả lời câu hỏi số bằng cách tìm đoạn báo cáo chứa t�
 
 Để lấy baseline Qwen3-14B cho báo cáo, tải [notebook chạy cả bốn benchmark](notebooks/baseline_all_datasets.ipynb) lên Colab, chọn GPU và chạy tất cả các ô. Google Drive lưu trace của 302 câu và bảng `baseline__qwen3-14b__benchmarks.csv`. Bảng tách FinanceBench dev và test. Nếu một tập lỗi, notebook tiếp tục các tập còn lại và báo tên tập cần chạy tiếp.
 
+Trong cùng notebook chạy cả bốn benchmark, chọn `METHOD = "hirec"` cho lượt HiREC 202 câu (FinanceBench 52, FinQA 100, LOFin 50). TAT-QA thiếu metadata cho kiểm chứng slot. Lượt HiREC ghi CSV riêng.
+
 Mở [notebook thực nghiệm](notebooks/compare_rag_methods.ipynb), chọn GPU và đặt `BRANCH` thành nhánh chứa mã muốn chạy. **Run all** mặc định thử VG-RAG với một câu trong tập 52 câu số FinanceBench. Xem giây/câu và vết trả lời trước khi chọn quy mô thực nghiệm.
 
-Để chạy đủ tập, đặt `FULL_RUN = True`, chạy lại ô tham số rồi ô “Chạy và xem kết quả”. Mặc định notebook so sánh VG-RAG, single-pass có kiểm chứng và ReAct trên cùng tập. Có thể đổi `METHODS` để thêm đối chứng, hoặc chọn LOFin với `DATASET = "lofin"`, `SPLIT = "numeric_50"`.
+Để chạy đủ tập, đặt `FULL_RUN = True`, chạy lại ô tham số rồi ô “Chạy và xem kết quả”. Mặc định notebook so sánh VG-RAG, single-pass có kiểm chứng, ReAct và HiREC trên cùng tập. Có thể đổi `METHODS` để thêm đối chứng, hoặc chọn LOFin với `DATASET = "lofin"`, `SPLIT = "numeric_50"`.
 
 Hai bộ bổ sung dùng cùng notebook. Chọn `DATASET = "finqa"` hoặc `DATASET = "tatqa"`, đặt `SPLIT = "test_100"`. Mỗi tập có 100 câu số cố định. Đưa `"baseline"` vào `METHODS` khi cần so sánh với RAG một lượt. [Cách chọn câu, đơn vị và bằng chứng](docs/data_pipeline.md#finqa-và-tat-qa)
 

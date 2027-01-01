@@ -29,6 +29,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 from pydantic import BaseModel
@@ -111,6 +112,12 @@ def _doc_summary_text(page: SourcePage, header_chars: int) -> str:
     return f"{meta} {page.text[:header_chars]}"
 
 
+@lru_cache(maxsize=4096)
+def _summary_words(text: str) -> frozenset[str]:
+    """Reuse document tokens across queries while bounding memory on larger corpora."""
+    return frozenset(_WORD_RE.findall(normalize_text(text)))
+
+
 def rank_target_documents(
     query: str,
     summaries: list[SourcePage],
@@ -150,7 +157,7 @@ def rank_target_documents(
             elif period and matches_filters(doc_page, period=period):
                 score += 3.0
 
-            summary_words = set(_WORD_RE.findall(normalize_text(_doc_summary_text(doc_page, header_chars))))
+            summary_words = _summary_words(_doc_summary_text(doc_page, header_chars))
             overlap = len(q_words & summary_words)
             score += min(4.0, overlap * 0.5)
 
@@ -230,13 +237,13 @@ class HiRECPipeline:
     def _hierarchical_retrieve(
         self,
         episode: Episode,
+        summaries: list[SourcePage],
         query: str,
         ticker: str | None,
         period: str | None,
         scope: str | None,
     ) -> tuple[list[str], list[str]]:
         """Stage 1: Document-level narrowing followed by passage-level retrieval."""
-        summaries = episode.env.document_summaries()
         top_docs = rank_target_documents(
             query,
             summaries,
@@ -309,6 +316,7 @@ class HiRECPipeline:
         tried_queries: set[tuple[str, str, str, str]] = set()
         search_log: list[str] = []
         used_calls = 0
+        summaries = env.document_summaries()
 
         for iteration in range(1, max_rounds + 1):
             sig = (
@@ -317,9 +325,11 @@ class HiRECPipeline:
                 normalize_text(period or ""),
                 normalize_text(scope or ""),
             )
+            if sig in tried_queries:
+                break
             tried_queries.add(sig)
 
-            chosen_docs, new_refs = self._hierarchical_retrieve(episode, query, ticker, period, scope)
+            chosen_docs, new_refs = self._hierarchical_retrieve(episode, summaries, query, ticker, period, scope)
             search_desc = f"{iteration}. query={query!r} (docs={len(chosen_docs)}, new_pages={len(new_refs)})"
             search_log.append(search_desc)
 
@@ -369,14 +379,6 @@ class HiRECPipeline:
             if answerable or iteration >= max_rounds or used_calls + 1 >= cfg.call_budget:
                 break
             if not next_query:
-                break
-            next_sig = (
-                normalize_text(next_query),
-                normalize_text(next_ticker or ""),
-                normalize_text(next_period or ""),
-                normalize_text(next_scope or ""),
-            )
-            if next_sig in tried_queries:
                 break
             query, ticker, period, scope = next_query, next_ticker, next_period, next_scope
 

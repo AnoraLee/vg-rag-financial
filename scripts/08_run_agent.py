@@ -47,17 +47,15 @@ from vg_rag.agent import (
 )
 from vg_rag.config import load_config
 from vg_rag.eval import (
-    build_run_name,
     format_summary_markdown,
-    infer_split_from_eval_path,
     run_evaluation,
 )
-from vg_rag.eval.selective import format_selective_table, selective_summary
-from vg_rag.indexing import BGEM3Embedder, QdrantHybridStore
+from vg_rag.eval.runner import describe_run
+from vg_rag.eval.selective import format_selective_table
 from vg_rag.ingestion import load_chunks_jsonl, load_eval_samples_jsonl
 from vg_rag.ingestion.loaders import _try_parse_numeric
 from vg_rag.llm import OpenAICompatibleLLMClient
-from vg_rag.retrieval import HybridRetriever
+from vg_rag.retrieval import open_retriever
 from vg_rag.schemas import RAGResult, StepTrace
 
 # How each dataset writes numbers, and the scope assumed when a chunk does not state one.
@@ -258,49 +256,18 @@ def main() -> None:
         size = f"up to {min(max_steps, max(1, args.call_budget - 1))} curation rounds"
     else:
         size = f"max_steps={max_steps}"
-    split = infer_split_from_eval_path(eval_path, args.dataset)
-    run_name = args.run_name or build_run_name(
-        dataset=args.dataset,
-        split=split,
-        method=label,
-        model=cfg.llm.model,
-        tag=args.tag,
+    run_name, run_metadata = describe_run(
+        args.dataset, label, cfg.llm, eval_path,
+        run_name=args.run_name, tag=args.tag, limit=args.limit,
     )
-    run_metadata = {
-        "dataset": args.dataset,
-        "split": split,
-        "method": label,
-        "model": cfg.llm.model,
-        "provider": cfg.llm.provider,
-        "eval_file": str(eval_path),
-        "limit": args.limit,
-        "tag": args.tag,
-    }
     print(
         f"[08] {label}: {len(samples)} questions, {len(catalogue)} companies, "
         f"{len(index_pages)} pages, k={cfg.retrieval.top_k}, {size}, time lock off"
     )
 
-    embedder = BGEM3Embedder(
-        model_name=cfg.embedder.model_name,
-        device=cfg.embedder.device,
-        batch_size=cfg.embedder.batch_size,
-        max_length=cfg.embedder.max_length,
-        use_fp16=cfg.embedder.use_fp16,
-    )
     llm = OpenAICompatibleLLMClient(cfg.llm)
 
-    with QdrantHybridStore(path=cfg.paths.qdrant_storage) as store:
-        retriever = HybridRetriever(
-            embedder=embedder,
-            store=store,
-            collection_name=cfg.retrieval.collection_name,
-            top_k=cfg.retrieval.top_k,
-            prefetch_limit=cfg.retrieval.prefetch_limit,
-            use_dense=cfg.retrieval.use_dense,
-            use_sparse=cfg.retrieval.use_sparse,
-            fallback_unfiltered=cfg.retrieval.fallback_unfiltered,
-        )
+    with open_retriever(cfg) as retriever:
 
         def environment_factory(tau):  # one fresh environment per question (and per rollout)
             return RetrieverEnvironment(
@@ -367,11 +334,10 @@ def main() -> None:
             outputs_dir=cfg.paths.outputs,
             run_metadata=run_metadata,
         )
-    embedder.close()
 
     calls = [result.num_steps for result in results]
     print(format_summary_markdown(summary, title=f"{label} run: {run_name}"))
-    print(format_selective_table([(run_name, selective_summary(samples, results))]))
+    print(format_selective_table([(run_name, summary["selective"])]))
     out_root = Path(cfg.paths.outputs)
     print(
         f"[08] Saved outputs -> {out_root / 'runs' / f'{run_name}.jsonl'}, "
