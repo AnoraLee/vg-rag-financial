@@ -1,0 +1,101 @@
+% =====================================================================
+% Chương 4: Thực nghiệm và đánh giá
+% =====================================================================
+\chapter{Thực nghiệm và đánh giá}
+\label{ch:experiments}
+
+\section{Bộ dữ liệu và phạm vi đánh giá (302 câu đầy đủ so với 202 câu chung)}
+\label{sec:exp-datasets}
+
+Thực nghiệm sử dụng bốn bộ dữ liệu hỏi đáp tài chính định lượng công khai với danh sách định danh câu hỏi được cố định trước trong \path{data/eval/fixed_sets/}. Các gói \path{corpus.zip}, manifest và tệp vết chạy JSONL được kiểm toán tính toàn vẹn cấu trúc (tính duy nhất của \path{sample_id} khớp manifest, câu hỏi không rỗng, đáp án số hữu hạn, đoạn không trùng ID và tham chiếu bằng chứng hợp lệ) thông qua \path{scripts/17_audit_benchmark.py}. Bảng~\ref{tab:exp-datasets} tổng hợp quy mô và phạm vi áp dụng của từng tập.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Tổng quan bốn bộ dữ liệu đánh giá trong khóa luận.}
+  \label{tab:exp-datasets}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{} L{2.8cm} L{2.3cm} r L{3.4cm} L{3.5cm} @{}}
+    \toprule
+    \textbf{Bộ dữ liệu} & \textbf{Tập con} & \textbf{Số câu} & \textbf{Đơn vị bằng chứng} & \textbf{Phạm vi đánh giá} \\
+    \midrule
+    FinanceBench \cite{islam2023financebench} & \texttt{numeric} & 52 & Đoạn trích lập chỉ mục & Tập 302 và tập chung 202 \\
+    FinQA \cite{chen2021finqa} & \texttt{test\_100} & 100 & Dòng bảng hoặc câu văn & Tập 302 và tập chung 202 \\
+    LOFin \cite{lofin_dataset} & \texttt{numeric\_50} & 50 & Trang báo cáo PDF & Tập 302 và tập chung 202 \\
+    TAT-QA \cite{zhu2021tatqa} & \texttt{test\_100} & 100 & Bảng hoặc đoạn văn & Chỉ tập 302 (baseline) \\
+    \midrule
+    \multicolumn{2}{@{}l}{\textbf{Tổng đầy đủ (4 bộ)}} & \textbf{302} & \multicolumn{2}{l}{Đánh giá baseline và phân tích lỗi tổng thể} \\
+    \multicolumn{2}{@{}l}{\textbf{Tập so sánh chung (3 bộ)}} & \textbf{202} & \multicolumn{2}{l}{So sánh đối xứng baseline và các tác tử theo slot} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Phân biệt tập đầy đủ 302 câu và tập so sánh chung 202 câu.}
+Việc tách bạch hai quy mô đánh giá xuất phát trực tiếp từ yêu cầu siêu dữ liệu của bộ kiểm chứng:
+\begin{itemize}
+  \item \textbf{Tập đầy đủ 302 câu} gộp cả bốn bộ dữ liệu nhằm đánh giá năng lực của hệ thống baseline một lượt trên nhiều định dạng tài liệu (trích đoạn 10-K/10-Q, trang báo cáo PDF dài, bảng biểu kết hợp đoạn văn) và phân loại nguyên nhân lỗi theo chất lượng truy hồi (RQ1).
+  \item \textbf{Tập so sánh chung 202 câu} là tập con gồm ba bộ dữ liệu FinanceBench (\texttt{numeric}, 52 câu), FinQA (\texttt{test\_100}, 100 câu) và LOFin (\texttt{numeric\_50}, 50 câu). Lý do không đưa TAT-QA (\texttt{test\_100}, 100 câu) vào phép so sánh tác tử theo slot là kho ngữ cảnh của TAT-QA thiếu siêu dữ liệu về tên doanh nghiệp và phạm vi báo cáo (hợp nhất hay công ty mẹ) mà các phép kiểm tra $\chk_{\mt{ent}}$ và $\chk_{\mt{scope}}$ yêu cầu. Do đó, các phương pháp theo slot được đánh dấu là không áp dụng (N/A) trên TAT-QA thay vì đánh giá trong điều kiện thiếu trường kiểm chứng.
+\end{itemize}
+
+\paragraph{Kiểm soát rò rỉ dữ liệu và tính nhất quán của chỉ mục.}
+Trong quá trình xây dựng tập đánh giá, các báo cáo của FinQA trùng với tập LOFin 50 câu và các câu LOFin có nguồn gốc FinanceBench đã được loại bỏ để tránh trùng lắp giữa các bộ dữ liệu. Đối với FinanceBench, $52$ câu hỏi gồm $15$ câu đã tham gia giai đoạn phát triển thiết kế và $37$ câu kiểm thử riêng biệt; khi cần báo cáo tách riêng phần kiểm thử, hai phần này không được cộng trùng vào tổng $52$ câu. Mọi bảng kết quả chính chỉ tổng hợp các lượt chạy đầy đủ toàn bộ tập cố định ($302$ câu cho baseline và $202$ câu chung cho so sánh các phương pháp theo slot); các lượt chạy giới hạn hay thăm dò một phần không được dùng để kết luận.
+
+Gói dữ liệu \texttt{721b1fa97a98} có 11.041 đoạn, gồm 160 đoạn FinanceBench, 3.211 đoạn FinQA, 588 đoạn TAT-QA và 7.082 trang LOFin. Bộ lọc mới bỏ 405 đoạn FinQA có phần thân chỉ chứa dấu chấm, giữ lại 2.806 đoạn và đủ 100 câu hỏi. Để so sánh các phương pháp, mỗi lượt chạy phải dùng cùng phiên bản chỉ mục. Nếu thay chỉ mục, cần chạy lại cả baseline. Hai bộ tài nguyên tiếng Việt là VietFinTab \cite{vietfintab_dataset} và OCR Annual Financials \cite{ocr_annual_financials_dataset} hiện phục vụ kiểm thử quy trình chuẩn hóa bảng và văn bản, chưa có tập hỏi đáp đánh giá đi kèm nên không nằm trong tổng $302$ câu.
+
+\section{Cấu hình mô hình, đối chứng và chỉ số đánh giá}
+\label{sec:exp-setup}
+
+\paragraph{Môi trường và mô hình suy luận.}
+Tất cả các cấu hình chính sử dụng cùng một mô hình sinh mở là \texttt{Qwen3-14B} triển khai qua Ollama với độ dài ngữ cảnh \texttt{num\_ctx = 6144}, nhiệt độ giải mã \texttt{temperature = 0.0}, giới hạn sinh tối đa $1.024$ token và thời gian chờ $240$ giây mỗi yêu cầu. Bộ truy hồi dùng BGE-M3 \cite{bgem3_model} (kết hợp vector dày và thưa) trên Qdrant cục bộ. Các lượt đánh giá trên Google Colab ghi nhận đầy đủ loại GPU sử dụng (NVIDIA L4 hoặc Tesla T4); chỉ so sánh trực tiếp thời gian phản hồi trên cùng phần cứng.
+
+\paragraph{Các phương pháp đối chứng.}
+Các phương pháp được chạy trên cùng tập câu hỏi $202$ câu (và $302$ câu đối với baseline) bao gồm:
+\begin{itemize}
+  \item \texttt{baseline}: Truy hồi một lượt lấy các đoạn xếp hạng cao nhất và sinh trực tiếp câu trả lời, không áp dụng kiểm chứng cuối của VG-RAG.
+  \item \texttt{single\_pass\_slots}: Truy hồi một lượt, trích xuất nhận định theo slot và áp dụng kiểm chứng cuối sáu phép kiểm tra.
+  \item \texttt{react}: Tác tử theo slot chọn tuần tự một hành động mỗi bước, tối đa $18$ bước sau bước tách slot.
+  \item \texttt{hirec}: Chiến lược phân cấp chọn tài liệu trước khi tìm trang và trích xuất số liệu.
+  \item \path{vg_rag} (mặc định T6/N3), \path{vg_rag_t9_n2} và \path{vg_rag_t18_n1}: Các biến thể VG-RAG cố định cùng ngân sách $18$ lần gọi sinh hành động sau tách slot.
+  \item \path{vg_rag_adaptive}: Chính sách phân bổ số ứng viên thích nghi theo ngân sách còn lại và số slot chưa đạt (Mục~\ref{sec:meth-budget}).
+\end{itemize}
+
+\paragraph{Chỉ số đánh giá và kiểm định thống kê.}
+Mỗi lượt chạy lưu tệp vết chi tiết (\texttt{jsonl}) theo từng \texttt{sample\_id}. Các chỉ số chính được tính trên tổng số câu hỏi có đáp án số $M$, số câu trả lời đúng $M_{\text{đúng}}$ và số câu không bị từ chối $M_{\text{trả lời}}$:
+\begin{align}
+  \text{Acc} &= \frac{M_{\text{đúng}}}{M}, &
+  \text{Cov} &= \frac{M_{\text{trả lời}}}{M}, &
+  \text{SelAcc} &= \frac{M_{\text{đúng}}}{M_{\text{trả lời}}} \quad (M_{\text{trả lời}} > 0).
+  \label{eq:eval-metrics}
+\end{align}
+Giá trị số của mô hình được chấm khớp với đáp án chuẩn bằng hàm \texttt{math.isclose} với sai số tương đối $2\%$ (\texttt{rel\_tol = 0.02}) và sai số tuyệt đối $0{,}05$ (\texttt{abs\_tol = 0.05}). Đối với \texttt{baseline}, mọi đầu ra hợp lệ đều tính là đã trả lời (nên $\text{Cov} = 100\%$ nếu không có lỗi thực thi); đối với phương pháp có kiểm chứng cuối, câu không đạt kiểm chứng được tính là từ chối và lỗi thực thi hệ thống được tách riêng, không gộp vào từ chối.
+
+Với mỗi câu, độ thu hồi bằng chứng là tỷ lệ các đoạn chuẩn xuất hiện trong danh sách truy hồi. Điểm của cả tập là trung bình của các tỷ lệ này. Đối với Acc, Cov và SelAcc, chúng tôi cộng số câu của từng nhóm trước khi tính tỷ lệ chung. Khi có đủ kết quả của hai phương pháp trên cùng tập câu hỏi, có thể đối chiếu từng cặp câu trả lời theo ba trạng thái (đúng, sai, từ chối) và ước lượng độ bất định bằng lấy mẫu lại theo cặp (\emph{paired bootstrap}).
+
+\section{Kết quả thực nghiệm tổng hợp}
+\label{sec:exp-results}
+
+Chương trình \path{scripts/18_results.py} đối chiếu mã câu hỏi và nội dung từng câu với dữ liệu lưu trữ trước khi chấm lại và xuất bảng vào \path{tables/results.tex}.
+
+\includeResultsTables
+
+Trong 193 câu baseline trả lời sai, 85 câu đã truy hồi đủ các đoạn chuẩn. Nói cách khác, trong 173 câu có đủ bằng chứng chuẩn, mô hình vẫn trả lời sai 85 câu (49,1\%). Để phân tích nhóm này, cần kiểm tra cách đọc cột, xác định đơn vị và lập công thức. Riêng ở LOFin, 30 trong 41 câu sai không truy hồi được đoạn chuẩn nào. Kết quả này gợi ý cần đánh giá riêng bước chọn tài liệu và bước đọc số liệu.
+
+Trên tập chung 202 câu, baseline trả lời đúng 67 câu (33,2\%). Một phần câu hỏi FinanceBench từng được dùng khi xây dựng phương pháp. Vì vậy, điểm gộp mô tả kết quả trên các tập đã chọn và chưa đủ để kết luận về khả năng khái quát sang báo cáo mới.
+
+% TODO: Sau khi sinh thesis/tables/results.tex bằng scripts/18_results.py, viết phân tích chi tiết:
+% 1. Kết quả baseline trên toàn bộ 302 câu và trên tập so sánh chung 202 câu (RQ1).
+% 2. So sánh giữa baseline, single_pass_slots, react, hirec và các cấu hình VG-RAG trên 202 câu (RQ2).
+% 3. Đánh đổi giữa Acc, Cov, SelAcc, Evidence Recall và chi phí số lần gọi LLM trên từng bộ dữ liệu.
+
+\section{Phân tích thành phần, lỗi và đánh giá QLoRA}
+\label{sec:exp-analysis}
+
+Để lý giải hành vi của hệ thống vượt ra ngoài các con số tổng hợp, phần phân tích chuyên sâu được tổ chức theo bốn trục sau:
+\begin{enumerate}
+  \item \textbf{Phân rã lỗi theo trạng thái truy hồi (RQ1):} Phân chia các câu trả lời đúng và sai theo ba nhóm trạng thái truy hồi bằng chứng chuẩn --- \emph{truy hồi đủ}, \emph{truy hồi thiếu} và \emph{không truy hồi được đoạn chuẩn nào} --- nhằm tách biệt điểm nghẽn ở tầng truy hồi (đặc biệt trên báo cáo dài như LOFin) với lỗi trích xuất, đọc bảng và tính toán sau khi đã truy hồi đủ.
+  \item \textbf{Thí nghiệm loại bỏ thành phần và phân bổ ngân sách (RQ2, RQ3):} Đánh giá riêng tác dụng của phản hồi kiểm chứng bằng cờ \texttt{--no-feedback}, đồng thời đối chiếu các cấu hình \path{vg_rag} (T6/N3), \path{vg_rag_t9_n2}, \path{vg_rag_t18_n1} và \path{vg_rag_adaptive} theo nhóm số slot nguồn để đo tỷ lệ từ chối do hết bước và chi phí thực tế.
+  \item \textbf{Phân tích định tính trên vết suy luận (\emph{trace}):} Minh họa cụ thể theo \texttt{sample\_id} các tình huống điển hình: (a) bộ kiểm chứng phát hiện lỗi trích dẫn, sai kỳ hoặc sai phạm vi giúp sửa sai thành công; (b) câu hỏi đạt $\Phi = 1$ nhưng vẫn sai đáp án chuẩn do hiểu nhầm vai trò số liệu trong công thức hoặc đọc nhầm cột bảng; và (c) trường hợp từ chối hợp lý khi thiếu bằng chứng.
+  \item \textbf{Đánh giá tác động của tinh chỉnh QLoRA (RQ4):} Chạy cùng giao thức suy luận và cùng danh sách ID trước và sau khi nạp bộ trọng số PEFT QLoRA (huấn luyện trên \texttt{Qwen/Qwen3-14B} lượng tử hóa NF4 với dữ liệu huấn luyện tách biệt hoàn toàn khỏi tập đánh giá), đo chênh lệch Acc theo cặp cùng thay đổi về độ phủ và chi phí suy luận.
+\end{enumerate}
+
+% TODO: Chèn các biểu đồ minh họa vào thesis/figures/ (ví dụ: phân bố trạng thái truy hồi, cột chồng đúng/sai/từ chối trên 202 câu, đường đánh đổi Acc và chi phí) và hoàn thiện phân tích số liệu tương ứng sau khi hoàn tất các lượt chạy.

@@ -1,0 +1,31 @@
+% =====================================================================
+% Tóm tắt tiếng Việt và tiếng Anh
+% =====================================================================
+\chapter*{Tóm tắt}
+\phantomsection
+\addcontentsline{toc}{chapter}{Tóm tắt}
+
+Bài toán hỏi đáp định lượng trên báo cáo tài chính đòi hỏi hệ thống không chỉ truy hồi đúng trang tài liệu chứa bảng biểu và thuyết minh liên quan, mà còn phải trích xuất đúng số liệu theo doanh nghiệp, kỳ báo cáo, phạm vi hợp nhất hay công ty mẹ, đơn vị tính và thực hiện phép tính chính xác. Các hệ thống sinh tăng cường truy hồi (RAG) một lượt thường gặp hai hạn chế lớn: không có cơ chế sửa sai khi lượt truy hồi đầu tiên chưa đủ bằng chứng, và dễ sinh câu trả lời sai số liệu hoặc sai nguồn trích dẫn dù đã tìm đúng đoạn văn bản.
+
+Khóa luận nghiên cứu phương pháp \textbf{VG-RAG} (\emph{Verifier-\allowbreak Guided Retrieval-\allowbreak Augmented Generation}), sử dụng một bộ kiểm chứng tất định dựa trên luật để định hướng quá trình truy hồi và suy luận nhiều bước mà không cần huấn luyện thêm mô hình đánh giá. Câu hỏi đầu vào được phân rã thành các \emph{slot} tra cứu và \emph{slot} dẫn xuất. Mỗi nhận định đề xuất cho một slot tra cứu được kiểm tra bởi sáu phép kiểm tra độc lập về thời điểm công bố, câu trích nguyên văn, giá trị số và đơn vị, mã doanh nghiệp, kỳ báo cáo và phạm vi báo cáo. Từ vector kiểm tra, hệ thống tính tín hiệu tiến độ $\Phi(s_t) \in [0, 1]$ cùng tập lý do chưa đạt $\mathcal{F}_t$ nhằm phản hồi cho bước hành động tiếp theo, chọn ứng viên và quyết định trả lời hay từ chối.
+
+Thiết lập đánh giá sử dụng bốn bộ dữ liệu công khai với tổng cộng 302 câu hỏi định lượng (FinanceBench, FinQA, TAT-QA và LOFin), trong đó 202 câu hỏi thuộc ba bộ có đủ siêu dữ liệu doanh nghiệp và phạm vi (FinanceBench, FinQA và LOFin) được dùng để đối chiếu trực tiếp giữa baseline một lượt, các chiến lược nhiều bước theo slot (Single-pass slots, ReAct, HiREC) và các cấu hình phân bổ ngân sách của VG-RAG trong cùng giới hạn số lần gọi mô hình ngôn ngữ lớn.
+% TODO: Cập nhật phần tóm tắt kết quả định lượng chính sau khi tổng hợp đầy đủ bảng kết quả từ scripts/18_results.py.
+
+\bigskip
+\noindent\textbf{Từ khóa:} Hỏi đáp tài chính, sinh tăng cường truy hồi, tác tử nhiều bước, kiểm chứng dựa trên luật, dự đoán có chọn lọc.
+
+\clearpage
+\chapter*{Abstract}
+\phantomsection
+\addcontentsline{toc}{chapter}{Abstract}
+
+Quantitative question answering over financial reports requires retrieving the relevant tables and footnotes, extracting figures with the right entity, reporting period, consolidation scope, and measurement unit, and executing accurate arithmetic. Single-pass retrieval-augmented generation (RAG) pipelines lack mechanisms to recover from incomplete retrieval and frequently produce numerically incorrect or poorly grounded answers even when relevant passages are retrieved.
+
+This thesis investigates \textbf{VG-RAG} (\emph{Verifier-Guided Retrieval-Augmented Generation}), a training-free multi-step retrieval and reasoning framework guided by a deterministic rule-based verifier. Each input question is decomposed into lookup slots and derived arithmetic slots. Every candidate claim proposed for a lookup slot is evaluated against six deterministic checks covering publication time, verbatim quote grounding, numeric and unit alignment, entity identity, reporting period, and consolidation scope. The resulting verification vector yields a progress signal $\Phi(s_t) \in [0, 1]$ and structured failure feedback $\mathcal{F}_t$, which guide candidate selection, subsequent actions, and abstention decisions.
+
+The evaluation protocol spans 302 quantitative questions across four public benchmarks (FinanceBench, FinQA, TAT-QA, and LOFin), with a 202-question shared subset across the three metadata-complete benchmarks (FinanceBench, FinQA, and LOFin) used for budget-matched comparisons among single-pass baselines, slot-based agents (Single-pass slots, ReAct, HiREC), and VG-RAG budget allocation variants.
+% TODO: Add concise quantitative highlights after generating tables/results.tex via scripts/18_results.py.
+
+\bigskip
+\noindent\textbf{Keywords:} Financial QA, retrieval-\allowbreak augmented generation, multi-step agents, rule-based verification, selective prediction.

@@ -22,7 +22,7 @@ Môi trường: Google Colab (FinanceBench dùng NVIDIA L4, FinQA, TAT-QA và LO
 
 ## 2. Kiểm tra lại từ trace
 
-Nguồn cục bộ là `../vg_rag_outputs/721b1fa97a98/`. Thư mục `outputs/` trong kho dùng cho lượt chạy tại máy. Đã ghép từng trace với tập câu hỏi trong `<dataset>/corpus.zip` bằng `sample_id`, kiểm tra đủ ID duy nhất theo bốn manifest và chấm lại bằng `eval.selective.outcome`. Không có dòng `ERROR (`. Bảng kiểm tra cục bộ nằm ở `outputs/baseline_audit_721b1fa97a98/per_question.csv` và không được Git theo dõi. File CSV tổng tách FinanceBench thành dev 9/15 và test 16/37. Hai phần này đã được cộng một lần.
+Nguồn cục bộ là `../vg_rag_outputs/721b1fa97a98/`. Thư mục `outputs/` trong kho dùng cho lượt chạy tại máy. Đã ghép từng trace với tập câu hỏi trong `<dataset>/corpus.zip` bằng `sample_id`, kiểm tra đủ ID duy nhất theo bốn manifest và chấm lại bằng `eval.selective.outcome`. Không có dòng `ERROR (`. Bảng kiểm tra cục bộ nằm ở `outputs/baseline_audit_721b1fa97a98/per_question.csv` và không được Git theo dõi. FinanceBench được chấm trực tiếp trên toàn bộ 52 ID trong tệp numeric.
 
 | Bộ dữ liệu | Recall trung bình | Đúng, đủ | Đúng, thiếu | Đúng, không có | Sai, đủ | Sai, thiếu | Sai, không có |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -36,7 +36,7 @@ Nguồn cục bộ là `../vg_rag_outputs/721b1fa97a98/`. Thư mục `outputs/` 
 
 Ví dụ `financebench_id_00283` hỏi chi phí Pfizer **còn phải trả** cho việc tách Upjohn. Baseline truy hồi đủ, trả 700 triệu USD, trong khi đáp án chuẩn là 77,78 triệu USD. Bản nháp ghi nhận khoảng 90% đã phát sinh nhưng không có công thức. Cần kiểm tra vai trò của số liệu trong phép tính, kể cả khi trích dẫn đúng.
 
-Trên ba tập đủ metadata, baseline đạt **67/202** (33,2%), sai 135, từ chối 0. Các trace dev cũ tại `../ketqua/runs/` thuộc đợt thăm dò riêng, không đưa vào bảng 202 câu. Không dùng chênh lệch thời gian giữa L4 và T4 để quy kết tốc độ cho thuật toán.
+Trên ba tập đủ metadata, baseline đạt **67/202** (33,2%), sai 135, từ chối 0. Không dùng chênh lệch thời gian giữa L4 và T4 để quy kết tốc độ cho thuật toán.
 
 ### Kiểm tra dữ liệu đầu vào
 
@@ -63,13 +63,9 @@ Trong 85 câu sai dù truy hồi đủ, 75 câu có giá trị số trong `final
 
 Ở FinQA, 415 đoạn lặp nội dung sau khi bỏ khoảng trắng hai đầu. Có 405 đoạn chỉ chứa dấu chấm dưới tiêu đề. Không đoạn dấu chấm nào nằm trong bằng chứng chuẩn hoặc trường `retrieved_chunk_ids` của baseline. Khi dựng lại từ nguồn bằng bộ lọc mới, FinQA còn 2.806 đoạn. Thứ tự 100 ID câu hỏi và mọi tham chiếu bằng chứng vẫn nguyên vẹn.
 
-### Thử nghiệm T9/N2 trên tập dev
+### Phạm vi so sánh
 
-Trong `../ketqua/runs/dev_vg_rag_t9_n2.jsonl`, tác tử trả lời đúng 4 câu và từ chối 11 câu. Sáu câu bị từ chối có lỗi `failed quote` ở bước cuối. Trên cả 15 câu, tác tử lặp lại truy vấn đã thực hiện 34 lần (`already made`).
-
-Ví dụ, ở câu hỏi về tài sản ngắn hạn của Nike, tác tử trích “Total current assets $16,525”. Trang nguồn ghi “Total current assets” rồi xuống dòng ghi “16,525”. Dấu đô la được thêm vào làm trích dẫn trượt chế độ khớp chính xác. Thay đổi số ứng viên mỗi bước không trực tiếp sửa lỗi này.
-
-Trace dev chưa xác định được phiên bản mô hình nên được giữ riêng với bảng Qwen3-14B. Để so sánh `vg_rag_adaptive` với T9/N2 trên 202 câu, dùng cùng gói `721b1fa97a98` cho tất cả phương pháp. Nếu đổi sang FinQA đã lọc, cần chạy lại cả baseline trên cùng chỉ mục.
+Để so sánh `vg_rag_adaptive` với T9/N2 trên 202 câu, dùng cùng gói `721b1fa97a98` cho tất cả phương pháp. Nếu đổi sang FinQA đã lọc, cần chạy lại cả baseline trên cùng chỉ mục.
 
 ## 3. Điều kiện so sánh các lượt R1–R5
 

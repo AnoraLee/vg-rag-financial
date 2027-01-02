@@ -1,0 +1,59 @@
+% =====================================================================
+% Chương 1: Giới thiệu
+% =====================================================================
+\chapter{Giới thiệu}
+\label{ch:introduction}
+
+\section{Bối cảnh và đặt vấn đề}
+\label{sec:intro-context}
+
+Hoạt động phân tích tài chính doanh nghiệp phụ thuộc trực tiếp vào việc đọc hiểu báo cáo tài chính, báo cáo thường niên và các bản thuyết minh kèm theo. Khác với hỏi đáp văn bản thông thường, một câu hỏi định lượng trong lĩnh vực tài chính yêu cầu câu trả lời vừa \emph{chính xác về giá trị số và đơn vị tính}, vừa \emph{truy nguyên được tới đúng tài liệu, trang báo cáo và dòng số liệu gốc} để chuyên viên phân tích có thể kiểm chứng độc lập.
+
+Việc sử dụng trực tiếp các mô hình ngôn ngữ lớn (LLM) cho tác vụ này đối mặt với hai rủi ro cốt lõi. Thứ nhất là hiện tượng ảo giác (\emph{hallucination}): mô hình có thể sinh ra con số, đơn vị hoặc đoạn trích không tồn tại trong báo cáo gốc, hoặc nhầm lẫn giữa các chỉ tiêu, kỳ báo cáo và phạm vi hợp nhất với công ty mẹ. Thứ hai là thiên lệch sử dụng thông tin tương lai (\emph{look-ahead bias}) khi mô hình được đánh giá tại một mốc thời điểm trong quá khứ nhưng vô tình tiếp cận dữ liệu công bố sau mốc đó \cite{glasserman2023lookahead,sarkar2024lookahead}.
+
+Kiến trúc sinh tăng cường truy hồi (RAG) \cite{lewis2020rag} giúp gắn câu trả lời với kho tài liệu thực tế và hạn chế ảo giác. Tuy nhiên, quy trình RAG một lượt bộc lộ hai điểm nghẽn quan trọng khi áp dụng cho hỏi đáp định lượng:
+\begin{enumerate}
+  \item \textbf{Không có cơ chế phục hồi sau truy hồi thiếu:} Nếu lượt tìm kiếm duy nhất không trả về đủ bảng biểu hoặc trang thuyết minh cần thiết, bước sinh câu trả lời vẫn tiếp tục trên ngữ cảnh thiếu hụt và dễ suy đoán sai.
+  \item \textbf{Thiếu kiểm chứng trong quá trình suy luận:} Ngay cả khi đã truy hồi đủ bằng chứng, mô hình vẫn có thể đọc nhầm cột năm, nhầm phạm vi báo cáo (công ty mẹ thay vì hợp nhất), sai thang đơn vị hoặc tự tính nhầm phép toán số học. Nếu chỉ áp dụng một bộ kiểm chứng ở đầu ra cuối để chấp nhận hoặc từ chối, toàn bộ thông tin về lý do sai sót (sai kỳ, sai phạm vi, câu trích không khớp) bị bỏ phí thay vì dùng để định hướng bước tìm kiếm và trích xuất tiếp theo.
+\end{enumerate}
+
+Xét một ví dụ điển hình về bài toán tăng trưởng doanh thu: để trả lời câu hỏi \emph{``Doanh thu hợp nhất năm 2024 tăng bao nhiêu phần trăm so với năm 2023?''}, hệ thống cần xác định chính xác hai đại lượng nguồn là doanh thu kỳ 2024 và doanh thu kỳ 2023 của cùng một doanh nghiệp, cùng phạm vi báo cáo và quy đổi về đơn vị tương thích, sau đó mới tính công thức
+\[
+  100 \times \frac{\text{Doanh thu}_{2024} - \text{Doanh thu}_{2023}}{\text{Doanh thu}_{2023}}.
+\]
+Nếu thiếu một trong hai số liệu gốc, báo cáo chưa được công bố tại mốc hỏi, hoặc mẫu số bằng $0$, hệ thống cần từ chối trả lời kèm lý do rõ ràng thay vì đưa ra một con số thiếu căn cứ.
+
+\section{Mục tiêu và câu hỏi nghiên cứu}
+\label{sec:intro-rq}
+
+Khóa luận này nghiên cứu phương pháp \textbf{VG-RAG} (\emph{Verifier-Guided Retrieval-Augmented Generation}), trong đó một bộ kiểm chứng tất định dựa trên luật được đặt trực tiếp vào vòng lặp suy luận nhiều bước của tác tử truy hồi. Thay vì huấn luyện một mô hình chấm điểm riêng, VG-RAG chuyển kết quả của sáu phép kiểm tra mức nhận định thành tín hiệu tiến độ $\Phi(s_t) \in [0, 1]$ và phản hồi cấu trúc $\mathcal{F}_t$ sau từng bước, nhằm đánh giá ứng viên hành động, gợi ý truy vấn sửa lỗi và quyết định điều kiện dừng hoặc từ chối.
+
+Trong phạm vi triển khai và đánh giá trên cùng môi trường truy hồi, cùng mô hình nền và cùng ngân sách số lần gọi LLM, khóa luận tập trung trả lời bốn câu hỏi nghiên cứu sau:
+\begin{itemize}
+  \item \textbf{RQ1 (Phân tích lỗi baseline):} Hệ thống RAG một lượt thường thất bại ở khâu nào trên các bộ dữ liệu hỏi đáp tài chính --- do không truy hồi được bằng chứng chuẩn hay do trích xuất, đọc bảng và tính toán sai ngay cả khi đã truy hồi đủ?
+  \item \textbf{RQ2 (Tác động của kiểm chứng từng bước):} Khi cố định kho tài liệu, bộ truy hồi, mô hình sinh và ngân sách số lần gọi LLM, việc dùng bộ kiểm chứng làm tín hiệu định hướng từng bước (VG-RAG) ảnh hưởng như thế nào đến độ chính xác, độ bao phủ và độ chính xác có điều kiện so với baseline một lượt và các chiến lược theo slot khác (Single-pass slots, ReAct, HiREC)?
+  \item \textbf{RQ3 (Phân bổ ngân sách suy luận):} Với cùng ngân sách $18$ lần gọi sinh hành động sau bước tách câu hỏi, việc thay đổi phân bổ giữa số bước và số ứng viên mỗi bước (như T6/N3, T9/N2, T18/N1 và chính sách phân bổ thích nghi \texttt{vg\_rag\_adaptive}) ảnh hưởng ra sao đối với các câu hỏi đòi hỏi nhiều số liệu nguồn?
+  \item \textbf{RQ4 (Tác động của tinh chỉnh QLoRA):} Khi giữ nguyên chiến lược suy luận và tập đánh giá, việc tinh chỉnh mô hình sinh bằng QLoRA có cải thiện độ chính xác hoặc sự đánh đổi giữa độ bao phủ và chi phí suy luận hay không?
+\end{itemize}
+
+\section{Phạm vi và đóng góp của khóa luận}
+\label{sec:intro-scope}
+
+Khóa luận tập trung vào bài toán hỏi đáp định lượng có đáp án số và nguồn trích dẫn trên báo cáo tài chính công khai. Các đóng góp chính về mặt thiết kế, triển khai và giao thức đánh giá bao gồm:
+\begin{enumerate}
+  \item \textbf{Xây dựng quy trình kiểm chứng tất định mức nhận định gắn vào vòng lặp tác tử:} Tái sử dụng cùng một bộ sáu phép kiểm tra tất định cho cả bước phản hồi từng bước lẫn kiểm chứng đầu ra cuối, đồng thời giao hoàn toàn các phép tính dẫn xuất cho chương trình thực thi để tránh lỗi số học do LLM sinh trực tiếp.
+  \item \textbf{Thiết kế giao thức đánh giá tái lập trên bốn bộ dữ liệu công khai:} Chuẩn hóa quy trình làm sạch, kiểm toán tính toàn vẹn kho dữ liệu và tách bạch rõ giữa tập đánh giá tổng thể $302$ câu (gồm FinanceBench, FinQA, TAT-QA và LOFin) với tập so sánh đối xứng $202$ câu (FinanceBench, FinQA và LOFin) cho các phương pháp theo slot.
+  \item \textbf{Cơ chế phân bổ ngân sách ứng viên thích nghi:} Đề xuất và cài đặt cấu hình \texttt{vg\_rag\_adaptive} điều chỉnh số ứng viên mỗi bước dựa trên số slot còn thiếu, tiến độ kiểm chứng và ngân sách còn lại, sẵn sàng cho kiểm chứng thực nghiệm đối chiếu theo cặp trên cùng tập câu hỏi.
+\end{enumerate}
+
+\section{Cấu trúc khóa luận}
+\label{sec:intro-structure}
+
+Phần còn lại của khóa luận được tổ chức thành bốn chương và một phụ lục:
+\begin{itemize}
+  \item \textbf{Chương~\ref{ch:related-work}} tổng quan cơ sở lý thuyết về truy hồi kết hợp, RAG nhiều bước, tác tử suy luận, kiểm chứng bằng chứng, rò rỉ thông tin tương lai và các bộ dữ liệu hỏi đáp tài chính quốc tế cũng như tiếng Việt.
+  \item \textbf{Chương~\ref{ch:methodology}} trình bày chi tiết kiến trúc hệ thống, biểu diễn câu hỏi theo slot, bộ kiểm chứng sáu phép kiểm tra, tín hiệu định hướng $\Phi(s_t)$, vòng lặp hành động và cơ chế phân bổ ngân sách suy luận.
+  \item \textbf{Chương~\ref{ch:experiments}} mô tả bộ dữ liệu (phân biệt tập $302$ câu và $202$ câu), các phương pháp đối chứng, chỉ số đánh giá, thiết lập môi trường và trình bày kết quả thực nghiệm cùng phân tích lỗi.
+  \item \textbf{Chương~\ref{ch:conclusions}} tổng kết kết quả theo các câu hỏi nghiên cứu, nêu rõ giới hạn hiện tại và đề xuất hướng phát triển tiếp theo.
+  \item \textbf{Phụ lục~\ref{app:reproduction}} cung cấp hướng dẫn chi tiết để tái lập môi trường, dữ liệu, chỉ mục, các lượt chạy thực nghiệm và tự động cập nhật bảng kết quả LaTeX.
+\end{itemize}

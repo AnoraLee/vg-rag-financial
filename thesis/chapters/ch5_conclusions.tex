@@ -1,0 +1,37 @@
+% =====================================================================
+% Chương 5: Kết luận và hướng phát triển
+% =====================================================================
+\chapter{Kết luận và hướng phát triển}
+\label{ch:conclusions}
+
+\section{Tổng kết kết quả nghiên cứu}
+\label{sec:conc-summary}
+
+Khóa luận đã thiết kế, cài đặt và xây dựng quy trình đánh giá tái lập cho \textbf{VG-RAG}, một phương pháp truy hồi và suy luận nhiều bước cho bài toán hỏi đáp định lượng trên báo cáo tài chính được định hướng trực tiếp bởi bộ kiểm chứng tất định dựa trên luật. Khác với các hướng yêu cầu huấn luyện mô hình đánh giá riêng, VG-RAG phân rã câu hỏi thành các slot tra cứu và slot dẫn xuất, tận dụng sáu phép kiểm tra mức nhận định để tính tín hiệu tiến độ $\Phi(s_t)$ cùng phản hồi lỗi cấu trúc $\mathcal{F}_t$, giao phép tính số học cho chương trình thực thi và áp dụng luật từ chối minh bạch khi thiếu căn cứ.
+
+% TODO: Hoàn thiện phần tổng kết định lượng trả lời trực tiếp từng câu hỏi nghiên cứu RQ1--RQ4 sau khi chốt bảng kết quả tự động trong Chương 4:
+% - RQ1: Tỷ lệ lỗi sau truy hồi so với lỗi thiếu truy hồi trên 302 câu baseline.
+% - RQ2: Hiệu quả thực tế và sự đánh đổi Acc / Cov / SelAcc của VG-RAG so với baseline, single_pass_slots, react và hirec trên 202 câu.
+% - RQ3: Hiệu quả của T9/N2, T6/N3, T18/N1 và vg_rag_adaptive trên các câu nhiều slot.
+% - RQ4: Mức thay đổi hiệu năng sau khi áp dụng tinh chỉnh QLoRA (nếu đã hoàn tất đánh giá).
+
+\section{Giới hạn của nghiên cứu}
+\label{sec:conc-limitations}
+
+Từ thiết kế thuật toán, đặc tả bộ kiểm chứng và phạm vi dữ liệu hiện tại, khóa luận ghi nhận bốn giới hạn quan trọng cần được cân nhắc khi diễn giải kết quả:
+\begin{enumerate}
+  \item \textbf{Giới hạn về siêu dữ liệu đánh giá:} Bộ dữ liệu TAT-QA (\texttt{test\_100}) thiếu trường doanh nghiệp và phạm vi báo cáo nên chưa thể áp dụng trực tiếp các phương pháp theo slot có kiểm chứng đầy đủ. Tương tự, do các bộ chuẩn công khai hiện dùng chưa cung cấp đầy đủ ngày công bố báo cáo, cơ chế khóa thời điểm point-in-time mới dừng ở mức cài đặt và kiểm thử đơn vị trong công cụ mà chưa đo được tỷ lệ rò rỉ tương lai trên quy mô toàn bộ tập đánh giá.
+  \item \textbf{Khoảng cách giữa đạt kiểm chứng luật và đúng ngữ nghĩa:} Sáu phép kiểm tra hiện có là điều kiện cần về hình thức, trích dẫn và siêu dữ liệu, chưa kiểm tra ngữ nghĩa tên chỉ tiêu hay cấu trúc cột--dòng bảng biểu. Do đó, một nhận định đạt $\Phi = 1$ vẫn có thể sai nếu mô hình đọc nhầm cột năm trên cùng trang hoặc lập sai công thức ở bước phân rã slot.
+  \item \textbf{Độ nhạy với trích dẫn nguyên văn:} Yêu cầu khớp chuỗi nguyên văn ở $\chk_{\mt{quote}}$ giúp ngăn chặn ảo giác trích dẫn nhưng có thể từ chối các trường hợp mô hình thêm ký hiệu tiền tệ hoặc rút gọn dấu ngắt dòng khi đọc bảng trích xuất từ PDF.
+  \item \textbf{Phạm vi tập câu hỏi và khác biệt phần cứng:} Các tập đánh giá là tập con cố định có quy mô hữu hạn ($302$ câu tổng thể và $202$ câu so sánh chung), đồng thời các lượt chạy trên Colab có thể phân bổ trên các dòng GPU khác nhau (L4 và T4), nên thời gian xử lý chỉ được so sánh trực tiếp khi đo trên cùng môi trường phần cứng.
+\end{enumerate}
+
+\section{Hướng phát triển tiếp theo}
+\label{sec:conc-future}
+
+Dựa trên các giới hạn đã phân tích, hướng mở rộng tiếp theo của đề tài bao gồm:
+\begin{itemize}
+  \item \textbf{Mở rộng sang hỏi đáp báo cáo tài chính tiếng Việt có khóa thời điểm:} Bổ sung ngày công bố chính thức cho các báo cáo doanh nghiệp niêm yết Việt Nam (từ nguồn OCR Annual Financials \cite{ocr_annual_financials_dataset} và VietFinTab \cite{vietfintab_dataset}) cùng bộ câu hỏi được kiểm duyệt như VFRE \cite{nguyen2026vfre} để kích hoạt và đánh giá đầy đủ cơ chế chống rò rỉ thông tin tương lai.
+  \item \textbf{Nâng cấp bộ kiểm chứng nhận thức cấu trúc bảng:} Bổ sung phép kiểm tra gắn liền với hàng--cột bảng và đối chiếu tên chỉ tiêu kế toán nhằm thu hẹp khoảng cách giữa tỷ lệ vượt kiểm chứng và độ chính xác đáp án.
+  \item \textbf{Kết hợp tinh chỉnh có định hướng dữ liệu vết:} Khai thác các vết suy luận đã vượt kiểm chứng và đúng đáp án chuẩn (tách biệt hoàn toàn khỏi tập đánh giá) để tinh chỉnh QLoRA tập trung vào khâu phân rã slot và trích dẫn nguyên văn từ bảng tài chính.
+\end{itemize}

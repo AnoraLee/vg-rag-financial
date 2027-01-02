@@ -63,14 +63,13 @@ Lệnh `prepare` tải và xử lý dữ liệu. Lệnh `check` đối chiếu I
 
 **Lưu ý khi chạy lại** — `index` mặc định tạo lại bộ sưu tập Qdrant của tập dữ liệu đã chọn. Dùng `--append` để giữ các điểm cũ khi bổ sung dữ liệu. Khi thay đổi quy tắc làm sạch, hãy dựng lại chỉ mục để loại các đoạn không còn trong dữ liệu mới.
 
-### Chạy thử một câu rồi chạy đủ 52 câu
+### Chạy toàn bộ 52 câu FinanceBench
 
 ```bash
-uv run vg-rag run baseline --dataset financebench --split numeric --limit 1 --tag smoke
 uv run vg-rag run baseline --dataset financebench --split numeric
 ```
 
-Hai lệnh ghi ra hai bộ kết quả riêng. Kiểm tra câu chạy thử trong `outputs/runs/financebench__numeric__baseline__qwen3-14b__smoke.jsonl` trước khi chạy đủ tập. Nếu `final_answer` bắt đầu bằng `ERROR (`, xem các bước trong `steps` và kiểm tra lại kết nối Ollama.
+Mỗi câu hoàn thành được ghi vào tệp JSONL để có thể tiếp tục nếu phiên chạy bị gián đoạn. Nếu `final_answer` bắt đầu bằng `ERROR (`, xem các bước trong `steps` và kiểm tra lại kết nối Ollama.
 
 Khi chạy xong, kiểm tra tệp kết quả có đủ câu và xem các câu sai.
 
@@ -86,12 +85,32 @@ Chọn môi trường GPU và cho phép notebook gắn Google Drive. Dữ liệu
 | Thứ tự | Notebook | Cách chạy và kết quả cần kiểm tra |
 |---|---|---|
 | 1 | [Baseline trên bốn bộ dữ liệu](notebooks/baseline_all_datasets.ipynb) | Chọn **Run all**. Notebook dùng phiên bản `721b1fa97a98` và lưu `corpus.zip` theo từng bộ, kết quả từng câu và bảng `baseline__qwen3-14b__benchmarks.csv`. Nếu đã có đủ các tệp này trên Drive, có thể chuyển sang bước 2. |
-| 2 | [So sánh các phương pháp](notebooks/compare_rag_methods.ipynb) | Đặt `GIT_REF` thành mã commit đầy đủ chứa các phương pháp cần chạy. Giữ `SMOKE_RUN = True` để thử một câu FinanceBench. Sau khi kiểm tra, đổi thành `False` và chạy lại toàn bộ để đánh giá 202 câu. |
+| 2 | [So sánh các phương pháp](notebooks/compare_rag_methods.ipynb) | Đặt `GIT_REF` thành mã commit đầy đủ chứa các phương pháp cần chạy. Chọn **Run all** để chạy đủ 202 câu cho từng phương pháp. Notebook dùng lại kết quả baseline trên cùng ID. |
 | Tùy chọn | [Tinh chỉnh Qwen3-14B bằng QLoRA](notebooks/finetune_qwen3_14b_qlora.ipynb) | Dùng phiên GPU riêng. Chuẩn bị `MyDrive/vg_rag_training/train.jsonl`, mỗi dòng có hai chuỗi `prompt` và `completion`. Tách dữ liệu huấn luyện khỏi tập đánh giá. Notebook xuất bộ trọng số bổ sung PEFT. Hai notebook trên dùng mô hình gốc qua Ollama. |
 
 Notebook so sánh đọc dữ liệu từ `MyDrive/vg_rag_outputs/721b1fa97a98/<dataset>/corpus.zip`. Kết quả đầy đủ nằm trong `MyDrive/vg_rag_outputs/<12 ký tự đầu của commit>/comparison_202/qwen3_14b/`, gồm `by_dataset.csv` và `comparison_202.csv`.
 
 `GIT_REF = "HEAD"` lấy phiên bản mới nhất trên kho Git từ xa. Các thay đổi chỉ có trên máy cá nhân sẽ không xuất hiện trong Colab. Để tái lập, ghi lại mã commit mà notebook in ra. Nếu mất kết nối, chạy lại với cùng phiên bản và cấu hình. Tránh mở hai phiên cùng ghi vào một thư mục.
+
+### Đọc kết quả từ Google Drive trên máy cá nhân
+
+Colab và máy cá nhân dùng chung thư mục **`vg_rag_outputs`**. Giữ nguyên các thư mục con theo mã commit. Thư mục `outputs/` trong kho mã chỉ dành cho các lượt chạy cục bộ.
+
+1. Cài [Google Drive cho máy tính](https://www.google.com/drive/download/) và đăng nhập bằng tài khoản đã gắn vào Colab. Mở thư mục `My Drive/vg_rag_outputs` trong trình quản lý tệp để kiểm tra quyền truy cập. Không cần tải từng tệp kết quả bằng trình duyệt.
+2. Tại thư mục gốc của dự án, chạy lệnh dưới đây. Kiểm tra đường dẫn nguồn được in ra để tránh dùng nhầm bản cũ.
+
+```bash
+uv run python scripts/18_results.py
+```
+
+Trên Windows, công cụ tự tìm thư mục Drive đã gắn. Nếu đường dẫn khác, đặt biến môi trường `VG_RAG_OUTPUTS` trỏ đến chính thư mục `vg_rag_outputs`. Ví dụ trong PowerShell, thay `G:` bằng ổ Drive thực tế.
+
+```powershell
+$env:VG_RAG_OUTPUTS = 'G:\My Drive\vg_rag_outputs'
+uv run python scripts/18_results.py
+```
+
+Khi chưa gắn Drive, công cụ có thể đọc bản lưu có sẵn tại `../vg_rag_outputs/`. Bản lưu này không tự cập nhật từ Colab. Xem [hướng dẫn quản lý kết quả](docs/results_workflow.md) để kiểm tra một lượt so sánh và xuất bảng cho luận văn.
 
 ## 3. Nguồn dữ liệu và quy trình làm sạch
 
@@ -162,7 +181,7 @@ Các phương pháp theo *slot* tách câu hỏi thành những đại lượng 
 
 Hai cấu hình VG-RAG trong bảng có cùng ngân sách 18 lần gọi sinh ứng viên sau bước tách câu hỏi. Bước tách câu hỏi có thể cần hai lần gọi nếu lần đầu không thành công. Khi so sánh chi phí, cần tính cả các lần thử lại.
 
-Ví dụ dưới đây chạy các phương pháp trên cùng 52 câu FinanceBench. Nhãn `exp01` tách kết quả thí nghiệm khỏi lần chạy thử ở mục 1.
+Ví dụ dưới đây chạy các phương pháp trên cùng 52 câu FinanceBench. Nhãn `exp01` tách kết quả thí nghiệm khỏi lượt baseline ở mục 1.
 
 ```bash
 uv run vg-rag run baseline single_pass_slots react hirec vg_rag_t9_n2 vg_rag_adaptive --dataset financebench --split numeric --tag exp01
@@ -233,7 +252,7 @@ Bảng dưới đây được chấm lại từ các tệp kết quả của Qwe
 | LOFin | 50 | 9 | 41 | 0 | 18,0% |
 | **Tổng** | **302** | **109** | **193** | **0** | **36,1%** |
 
-Trên ba bộ dùng để so sánh với tác tử theo slot, baseline trả lời đúng **67/202 câu (33,2%)**. FinanceBench gồm 15 câu phát triển và 37 câu kiểm thử. Khi báo cáo kết quả trên tập kiểm thử riêng, dùng 16/37 câu đúng. Không cộng hai phần này thêm lần nữa vào tổng 52 câu.
+Trên ba bộ dùng để so sánh với tác tử theo slot, baseline trả lời đúng **67/202 câu (33,2%)**. FinanceBench được tính một lần trên đủ 52 câu. Một số câu từng được dùng trong quá trình phát triển nên kết quả gộp mang tính mô tả.
 
 Trong 193 câu sai, 85 câu đã truy hồi đủ các đoạn bằng chứng chuẩn. Riêng LOFin, 30 trong 41 câu sai không truy hồi được đoạn chuẩn nào. [Nhật ký thực nghiệm](docs/experiment_log.md) phân tích hai nhóm lỗi này. Hiện chưa có kết quả đầy đủ trên 202 câu để kết luận `vg_rag_adaptive` cải thiện độ chính xác.
 
@@ -258,6 +277,7 @@ vg-rag-financial/
 │   └── cli.py               Điểm vào của lệnh vg-rag
 ├── storage/qdrant/          Chỉ mục cục bộ
 ├── outputs/                 Kết quả từng câu và báo cáo tổng hợp
+├── thesis/                  Luận văn XeLaTeX, các chương, hình và bảng kết quả
 ├── tests/                   Kiểm thử tự động
 ├── pyproject.toml           Phụ thuộc, lệnh CLI và cấu hình các phương pháp
 └── uv.lock                  Phiên bản thư viện dùng để tái lập môi trường
@@ -271,6 +291,16 @@ uv run pytest -q -rs
 ```
 
 Một số kiểm thử LOFin cần tệp câu hỏi gốc hoặc thư viện đọc PDF. Có thể chạy `uv run --with pypdf pytest -q -rs` để bổ sung thư viện trong môi trường tạm. Tùy chọn `-rs` hiển thị lý do bỏ qua từng kiểm thử.
+
+## 8. Viết luận văn bằng XeLaTeX
+
+Tệp gốc là [thesis/main.tex](thesis/main.tex). Mỗi chương nằm trong một tệp riêng. Để cập nhật bảng baseline từ các kết quả đã kiểm tra, chạy từ thư mục gốc của dự án.
+
+```bash
+uv run python scripts/18_results.py --tex thesis/tables/results.tex
+```
+
+Sau đó biên dịch bằng XeLaTeX theo [hướng dẫn luận văn](thesis/README.md). Để đưa cả kết quả so sánh vào bảng, thêm `--comparison` kèm 12 ký tự đầu của commit đã chạy trên Colab.
 
 ## Tài liệu và thông tin dự án
 

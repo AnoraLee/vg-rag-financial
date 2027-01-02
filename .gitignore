@@ -231,3 +231,18 @@ storage/
 outputs/
 *.parquet
 *.pdf
+
+# XeLaTeX build products
+thesis/build/
+thesis/*.aux
+thesis/*.bbl
+thesis/*.blg
+thesis/*.fdb_latexmk
+thesis/*.fls
+thesis/*.log
+thesis/*.lof
+thesis/*.lot
+thesis/*.out
+thesis/*.synctex.gz
+thesis/*.toc
+thesis/*.xdv

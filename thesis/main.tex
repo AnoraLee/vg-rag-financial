@@ -1,0 +1,145 @@
+% =====================================================================
+% Khóa luận tốt nghiệp — Cấu trúc bản nháp XeLaTeX (12pt, A4)
+% Biên dịch: xelatex main && bibtex main && xelatex main && xelatex main
+% =====================================================================
+\documentclass[12pt,a4paper]{report}
+
+% --- Phông chữ và hỗ trợ tiếng Việt (XeLaTeX, nạp trực tiếp tệp .otf ---
+% của TeX Gyre Termes để chạy ổn định trên cả Overleaf lẫn TeX Live độc lập)
+\usepackage{fontspec}
+\setmainfont{texgyretermes-regular.otf}[
+  BoldFont       = texgyretermes-bold.otf,
+  ItalicFont     = texgyretermes-italic.otf,
+  BoldItalicFont = texgyretermes-bolditalic.otf,
+]
+
+% --- Bố cục trang (khổ A4, vùng văn bản rộng 15cm, chứa gọn bảng <= 14cm) ---
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=3.5cm,right=2.5cm]{geometry}
+\usepackage{setspace}
+\onehalfspacing
+\raggedbottom
+\setlength{\emergencystretch}{1.5em}
+
+% --- Toán học, bảng biểu, hình ảnh và liên kết ---
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage[hidelinks,unicode]{hyperref}
+\Urlmuskip=0mu plus 1mu
+
+% --- Nhãn tiếng Việt cho các thành phần mặc định của lớp report ---
+\renewcommand{\chaptername}{Chương}
+\renewcommand{\contentsname}{Mục lục}
+\renewcommand{\listfigurename}{Danh mục hình vẽ}
+\renewcommand{\listtablename}{Danh mục bảng biểu}
+\renewcommand{\bibname}{Tài liệu tham khảo}
+\renewcommand{\figurename}{Hình}
+\renewcommand{\tablename}{Bảng}
+\renewcommand{\appendixname}{Phụ lục}
+
+% --- Ký hiệu toán học dùng chung ---
+\newcommand{\Kho}{\mathcal{D}}
+\newcommand{\Khot}{\mathcal{D}_{\tau}}
+\DeclareMathOperator{\pubop}{pub}
+\newcommand{\chk}{\phi}
+\newcommand{\mt}[1]{\mathrm{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+% --- Siêu dữ liệu khóa luận (chỉnh sửa tại metadata.tex) ---
+\input{metadata.tex}
+
+\hypersetup{
+  pdftitle={\thesisTitleVi},
+  pdfauthor={\thesisAuthorOne, \thesisAuthorTwo}
+}
+
+% --- Nhúng bảng kết quả sinh tự động từ scripts/18_results.py ---
+% Tệp tables/results.tex chỉ chứa các bảng booktabs độc lập (không float,
+% bề rộng tối đa 14cm), được tạo bằng:
+%   uv run python scripts/18_results.py --tex thesis/tables/results.tex
+\newcommand{\includeResultsTables}{%
+  \IfFileExists{tables/results.tex}{%
+    \begin{center}
+      \begin{minipage}{\linewidth}\centering
+      \input{tables/results.tex}
+      \end{minipage}
+    \end{center}
+  }{%
+    \begin{center}
+      \fbox{\parbox{0.92\linewidth}{%
+        \textbf{Chưa có tệp bảng kết quả tự động (\path{tables/results.tex}).}\\[4pt]
+        Bảng kết quả thực nghiệm chưa được sinh trong kho mã nguồn. Để sinh hoặc cập nhật
+        đoạn bảng LaTeX từ kết quả chạy thật, thực thi lệnh sau tại thư mục gốc dự án:\\[4pt]
+        \texttt{uv run python} \path{scripts/18_results.py} \texttt{--tex} \path{thesis/tables/results.tex}\\[4pt]
+        (có thể thêm \texttt{--comparison <12hex>} khi chỉ định một phiên bản so sánh cụ thể).
+      }}
+    \end{center}
+  }%
+}
+
+\begin{document}
+
+% =====================================================================
+% PHẦN MỞ ĐẦU (FRONT MATTER)
+% =====================================================================
+% Tắt pageanchor trên trang bìa rồi bắt đầu đánh số La Mã sau trang bìa
+% để tránh cảnh báo trùng neo @page.i của xdvipdfmx.
+\hypersetup{pageanchor=false}
+\input{frontmatter/titlepage.tex}
+
+\clearpage
+\hypersetup{pageanchor=true}
+\pagenumbering{roman}
+\input{frontmatter/abstract.tex}
+
+\clearpage
+\input{frontmatter/acknowledgements.tex}
+
+\clearpage
+\tableofcontents
+
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{\listtablename}
+\listoftables
+
+% TODO: Bỏ chú thích khối dưới đây khi đã chèn hình vẽ vào các chương
+% để hiển thị Danh mục hình vẽ (tránh trang danh mục trống).
+% \clearpage
+% \phantomsection
+% \addcontentsline{toc}{chapter}{\listfigurename}
+% \listoffigures
+
+\clearpage
+\input{frontmatter/abbreviations.tex}
+
+% =====================================================================
+% NỘI DUNG CHÍNH (MAIN MATTER)
+% =====================================================================
+\clearpage
+\pagenumbering{arabic}
+
+\input{chapters/ch1_introduction.tex}
+\input{chapters/ch2_related_work.tex}
+\input{chapters/ch3_methodology.tex}
+\input{chapters/ch4_experiments.tex}
+\input{chapters/ch5_conclusions.tex}
+
+% =====================================================================
+% TÀI LIỆU THAM KHẢO
+% =====================================================================
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{\bibname}
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+% =====================================================================
+% PHỤ LỤC
+% =====================================================================
+\appendix
+\input{appendices/app_reproduction.tex}
+
+\end{document}

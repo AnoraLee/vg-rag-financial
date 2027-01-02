@@ -1,0 +1,90 @@
+% =====================================================================
+% Phụ lục A: Hướng dẫn tái lập thực nghiệm
+% =====================================================================
+\chapter{Hướng dẫn tái lập thực nghiệm}
+\label{app:reproduction}
+
+Phụ lục này tóm tắt quy trình cài đặt môi trường, chuẩn bị dữ liệu, chạy các lượt đánh giá và tự động sinh bảng kết quả LaTeX từ kho mã \texttt{vg-rag-financial}. Mọi lệnh dưới đây được thực thi tại thư mục gốc của dự án.
+
+\section{Cài đặt môi trường cục bộ}
+\label{app:sec-env}
+
+Yêu cầu hệ thống gồm Git, Python từ phiên bản $3.11$, trình quản lý gói \texttt{uv} và máy chủ mô hình \texttt{Ollama}. Sau khi sao chép kho mã nguồn, cài đặt phụ thuộc cố định theo tệp khóa \texttt{uv.lock}:
+\begin{verbatim}
+uv sync --frozen
+uv run vg-rag run --list
+\end{verbatim}
+
+Khởi động máy chủ Ollama với độ dài ngữ cảnh $6.144$ token trên cổng mặc định \texttt{11434} (đặt biến môi trường \texttt{OLLAMA\_CONTEXT\_LENGTH=6144}), sau đó tải mô hình sinh và kiểm tra kết nối nghiêm ngặt theo cấu hình \texttt{configs/llm\_ollama.yaml}:
+\begin{verbatim}
+ollama pull qwen3:14b
+uv run python scripts/09_check_llm.py --strict
+\end{verbatim}
+
+\section{Chuẩn bị dữ liệu, kiểm toán và lập chỉ mục}
+\label{app:sec-data}
+
+Đối với FinanceBench, FinQA và TAT-QA, quá trình tải, làm sạch, đối chiếu manifest và lập chỉ mục Qdrant bằng BGE-M3 được thực hiện qua giao diện dòng lệnh \texttt{vg-rag}:
+\begin{verbatim}
+uv run vg-rag prepare --dataset financebench
+uv run python scripts/12_make_fixed_set.py check \
+  --manifest data/eval/fixed_sets/financebench_numeric.json \
+  --file data/eval/financebench_numeric.jsonl
+uv run vg-rag index --dataset financebench --device cpu
+\end{verbatim}
+Thay \texttt{financebench} bằng \texttt{finqa} hoặc \texttt{tatqa} để chuẩn bị hai tập tương ứng (có thể đổi sang \texttt{--device cuda} khi có GPU hỗ trợ). Đối với LOFin, sử dụng kịch bản \path{scripts/lofin_prepare.sh} (cùng \texttt{pymupdf} và \texttt{gdown}) để trích xuất các báo cáo PDF theo manifest cố định, kiểm tra tệp \path{data/processed/lofin_corpus_report.json} rồi lập chỉ mục:
+\begin{verbatim}
+uv run vg-rag index --dataset lofin --device cpu
+\end{verbatim}
+
+Khi làm việc với gói chỉ mục đóng băng (như phiên bản \texttt{721b1fa97a98}), sử dụng công cụ kiểm toán để xác nhận tính toàn vẹn giữa kho dữ liệu, manifest và tệp vết chạy:
+\begin{verbatim}
+uv run python scripts/17_audit_benchmark.py \
+  --archive <duong_dan>/corpus.zip \
+  --manifest data/eval/fixed_sets/<dataset>_<split>.json \
+  --trace <duong_dan>/<trace>.jsonl
+\end{verbatim}
+
+\section{Thực thi thí nghiệm và tái lập trên Google Colab}
+\label{app:sec-run}
+
+Trên máy cục bộ, chạy đầy đủ các phương pháp trên cùng một tập dữ liệu cố định với cùng nhãn phiên bản (\texttt{--tag}) rồi tổng hợp so sánh; lặp lại tương ứng với \texttt{finqa} (\path{test_100}) và \texttt{lofin} (\path{numeric_50}) để hoàn tất đủ $202$ câu so sánh chung:
+\begin{verbatim}
+uv run vg-rag run baseline single_pass_slots react hirec \
+  vg_rag_t9_n2 vg_rag_adaptive \
+  --dataset financebench --split numeric --tag exp01
+uv run vg-rag compare --dataset financebench --split numeric \
+  --tag exp01 --output outputs/reports/financebench_exp01.md
+\end{verbatim}
+
+Để tái lập đầy đủ trên Google Colab Pro+ với dữ liệu lưu bền vững tại Google Drive (\path{MyDrive/vg_rag_outputs/}), sử dụng ba notebook trong thư mục \path{notebooks/}:
+\begin{enumerate}
+  \item \path{notebooks/baseline_all_datasets.ipynb}\\
+    Dựng và lưu gói \path{corpus.zip} đóng băng cùng kết quả baseline trên toàn bộ $302$ câu thuộc bốn bộ dữ liệu.
+  \item \path{notebooks/compare_rag_methods.ipynb}\\
+    Đọc lại gói \path{corpus.zip} đóng băng (như \texttt{721b1fa97a98}) và chạy đối xứng các phương pháp theo slot trên đủ $202$ câu (FinanceBench, FinQA và LOFin) theo mã commit \path{GIT_REF}.
+  \item \path{notebooks/finetune_qwen3_14b_qlora.ipynb} (tùy chọn)\\
+    Huấn luyện bộ trọng số PEFT QLoRA trên \path{Qwen/Qwen3-14B} từ tập huấn luyện tách biệt hoàn toàn khỏi các tập đánh giá.
+\end{enumerate}
+
+\section{Cập nhật bảng kết quả LaTeX cho khóa luận}
+\label{app:sec-export}
+
+Tệp \texttt{thesis/tables/results.tex} không được điền thủ công mà được sinh tự động từ kết quả thực nghiệm thật bằng lệnh:
+\begin{verbatim}
+uv run python scripts/18_results.py --tex thesis/tables/results.tex
+\end{verbatim}
+Khi cần chỉ định một mã phiên bản so sánh cụ thể (12 ký tự thập lục phân đầu của commit), bổ sung tham số \texttt{--comparison}:
+\begin{verbatim}
+uv run python scripts/18_results.py \
+  --comparison <12hex> \
+  --tex thesis/tables/results.tex
+\end{verbatim}
+
+Đoạn mã LaTeX được xuất ra chỉ chứa các bảng \texttt{booktabs} độc lập (không bọc môi trường float, bề rộng tối đa $14\,\text{cm}$) và tự động được \path{thesis/main.tex} nhúng vào Mục~\ref{sec:exp-results} khi tệp tồn tại. Sau khi cập nhật bảng, biên dịch khóa luận trong thư mục \path{thesis/} theo đủ bốn lượt để đồng bộ tài liệu tham khảo, mục lục và tham chiếu chéo:
+\begin{verbatim}
+xelatex -interaction=nonstopmode main.tex
+bibtex main
+xelatex -interaction=nonstopmode main.tex
+xelatex -interaction=nonstopmode main.tex
+\end{verbatim}

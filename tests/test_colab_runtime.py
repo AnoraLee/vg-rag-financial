@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import io
 import json
 import re
@@ -31,6 +32,10 @@ def _load_notebook(name: str) -> dict[str, Any]:
 
 def _code_cells(nb: dict[str, Any]) -> list[str]:
     return ["".join(cell.get("source", [])) for cell in nb["cells"] if cell["cell_type"] == "code"]
+
+
+def _markdown_cells(nb: dict[str, Any]) -> list[str]:
+    return ["".join(cell.get("source", [])) for cell in nb["cells"] if cell["cell_type"] == "markdown"]
 
 
 def _strip_magic(src: str) -> str:
@@ -504,6 +509,7 @@ def test_compare_notebook_config_invariants_and_scorer(tmp_path: Path) -> None:
     nb = _load_notebook("compare_rag_methods.ipynb")
     cells = _code_cells(nb)
     all_code = "\n".join(cells)
+    all_text = "\n".join([*_markdown_cells(nb), *cells])
 
     # No old hardcoded revision or arbitrary Ollama version pin.
     assert "42131aaceb3c810684586bdacfa87d899df39258" not in all_code
@@ -511,21 +517,32 @@ def test_compare_notebook_config_invariants_and_scorer(tmp_path: Path) -> None:
     assert 'GIT_REF = "HEAD"' in cells[0]
     assert 'OLLAMA_VERSION = ""' in cells[0]
     assert 'BASELINE_COMMIT = "721b1fa97a981638a4168c717f3ac58244ebf521"' in cells[0]
-    assert "SMOKE_RUN = True" in cells[0]
     assert '"vg_rag_adaptive"' in cells[0]
+    # Full benchmark only: no smoke settings, subset scoring, limit, or 15-question runs.
+    for forbidden in ("SMOKE_RUN", "SMOKE_LIMIT", "SMOKE_DATASETS", "smoke", "allow_subset", "limit=", "active_datasets", "run_root"):
+        assert forbidden.lower() not in all_text.lower()
+    assert "full_run=True" in all_code
+    assert "15+37" not in all_text
+    assert 'DATASETS = {"financebench": ("numeric", 52), "finqa": ("test_100", 100), "lofin": ("numeric_50", 50)}' in cells[0]
+    assert 'METHODS = ("hirec", "react", "single_pass_slots", "vg_rag_t9_n2", "vg_rag_adaptive")' in cells[0]
     # COMMIT resolved before constructing home / suite paths.
     assert cells[0].index("COMMIT = resolve_git_ref") < cells[0].index("home = drive_root / COMMIT[:12]")
-    # Comparison only uses frozen baseline_home/<dataset>/corpus.zip and validates only active_datasets.
+    # Comparison only uses frozen baseline_home/<dataset>/corpus.zip and validates all full DATASETS.
     assert "home_zip" not in all_code
     assert 'baseline_home / dataset / "corpus.zip"' in all_code
-    assert "for dataset, (split, size) in DATASETS.items():" not in all_code
-    assert all_code.count("for dataset, (split, size) in active_datasets.items():") == 2
+    assert all_code.count("for dataset, (split, size) in DATASETS.items():") == 2
+    # Final output prints Drive-relative path and local results command.
+    report_cell = cells[-2]
+    assert "MyDrive/vg_rag_outputs/" in report_cell
+    assert "uv run python scripts/18_results.py" in report_cell
+    assert "files.download(" in cells[-1]
 
-    # Verify the embedded score_comparison_202.py handles full and smoke modes.
+    # Verify the embedded score_comparison_202.py is full-only (no limit/subset args) and strict.
     score_cell = next(c for c in cells if "score_comparison_202.py" in c)
     ns: dict[str, Any] = {}
     exec(compile(_strip_magic(score_cell), "score_comparison_202.py", "exec"), ns)
     score_fn = ns["score"]
+    assert list(inspect.signature(score_fn).parameters) == ["eval_file", "trace"]
 
     eval_file = tmp_path / "financebench_numeric.jsonl"
     eval_file.write_text(
@@ -542,30 +559,116 @@ def test_compare_notebook_config_invariants_and_scorer(tmp_path: Path) -> None:
     full_stats = score_fn(eval_file, full_trace)
     assert full_stats["questions"] == 2 and full_stats["correct"] == 1 and full_stats["answered"] == 2
 
-    # Smoke mode slices baseline with allow_subset=True and requires exact slice for smoke method.
-    smoke_baseline = score_fn(eval_file, full_trace, limit=1, allow_subset=True)
-    assert smoke_baseline["questions"] == 1 and smoke_baseline["correct"] == 1
-
-    smoke_trace = tmp_path / "smoke.jsonl"
-    smoke_trace.write_text(
+    # Incomplete IDs fail clearly.
+    incomplete_trace = tmp_path / "incomplete.jsonl"
+    incomplete_trace.write_text(
         json.dumps({"sample_id": "s1", "mode": "vg_rag_adaptive", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "verified": True, "retrieved_chunk_ids": ["c1"], "latency_seconds": 1.0}) + "\n",
         encoding="utf-8",
     )
-    smoke_stats = score_fn(eval_file, smoke_trace, limit=1, allow_subset=False)
-    assert smoke_stats["questions"] == 1 and smoke_stats["correct"] == 1
-
     with pytest.raises(ValueError, match="Trace thiếu, thừa hoặc trùng ID"):
-        score_fn(eval_file, smoke_trace)
+        score_fn(eval_file, incomplete_trace)
+
+    # Extra / wrong IDs fail clearly.
+    extra_trace = tmp_path / "extra.jsonl"
+    extra_trace.write_text(
+        full_trace.read_text(encoding="utf-8")
+        + json.dumps({"sample_id": "s3", "mode": "baseline", "question": "Q3", "final_answer": "30", "final_numeric": 30.0, "retrieved_chunk_ids": [], "latency_seconds": 1.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Trace thiếu, thừa hoặc trùng ID"):
+        score_fn(eval_file, extra_trace)
+
+    # Duplicate IDs fail clearly.
+    dup_trace = tmp_path / "dup.jsonl"
+    dup_trace.write_text(
+        json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "retrieved_chunk_ids": ["c1"], "latency_seconds": 1.0}) + "\n"
+        + json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "retrieved_chunk_ids": ["c1"], "latency_seconds": 1.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Trace thiếu, thừa hoặc trùng ID"):
+        score_fn(eval_file, dup_trace)
+
+    # Execution ERROR row fails clearly.
+    err_trace = tmp_path / "err.jsonl"
+    err_trace.write_text(
+        json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "retrieved_chunk_ids": ["c1"], "latency_seconds": 1.0}) + "\n"
+        + json.dumps({"sample_id": "s2", "mode": "baseline", "question": "Q2", "final_answer": "ERROR (timeout)", "final_numeric": None, "retrieved_chunk_ids": [], "latency_seconds": 1.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="lỗi thực thi"):
+        score_fn(eval_file, err_trace)
+
+    # Final report guard requires all 6 methods across all 202 questions (52 + 100 + 50).
+    cfg_ns = _extract_functions(cells[0], {"DATASETS", "METHODS"})
+    val_ns = _extract_functions(
+        report_cell,
+        {"validate_full_counts"},
+        {"DATASETS": cfg_ns["DATASETS"], "METHODS": cfg_ns["METHODS"]},
+    )
+    validate_full_counts = val_ns["validate_full_counts"]
+
+    class _FakeFrame:
+        def __init__(self, items: list[dict[str, Any]]) -> None:
+            self._items = items
+
+        def __len__(self) -> int:
+            return len(self._items)
+
+        def itertuples(self):
+            return [types.SimpleNamespace(**item) for item in self._items]
+
+    all_methods = ("baseline", *cfg_ns["METHODS"])
+    full_rows = [
+        {"dataset": d, "method": m, "questions": size}
+        for d, (_, size) in cfg_ns["DATASETS"].items()
+        for m in all_methods
+    ]
+    validate_full_counts(_FakeFrame(full_rows))
+
+    # Partial FinanceBench (e.g. 15 instead of 52) or missing method is rejected before final report.
+    partial_rows = [
+        {**row, "questions": 15} if row["dataset"] == "financebench" and row["method"] == "vg_rag_adaptive" else row
+        for row in full_rows
+    ]
+    with pytest.raises(ValueError, match="Chưa đủ"):
+        validate_full_counts(_FakeFrame(partial_rows))
+    with pytest.raises(ValueError, match="Chưa đủ"):
+        validate_full_counts(_FakeFrame(full_rows[:-1]))
 
 
 def test_baseline_notebook_invariants_and_helpers(tmp_path: Path) -> None:
     nb = _load_notebook("baseline_all_datasets.ipynb")
     cells = _code_cells(nb)
     all_code = "\n".join(cells)
+    all_text = "\n".join([*_markdown_cells(nb), *cells])
 
     assert 'COMMIT = "721b1fa97a981638a4168c717f3ac58244ebf521"' in all_code
     # Only imports symbols that exist at commit 721b1fa.
     assert "from colab_runtime import evaluate_method, prepare_corpus, run, start_ollama" in all_code
+    # Full benchmark only: 4 corpora (52 + 100 + 100 + 50 = 302), no smoke/limit or 15+37 split.
+    for forbidden in ("smoke", "limit=", "15+37", "numeric_15", "numeric_37"):
+        assert forbidden.lower() not in all_text.lower()
+    assert "full_run=True" in all_code
+    cfg_ns = _extract_functions(cells[0], {"DATASETS", "DATASET_SIZES"})
+    assert cfg_ns["DATASETS"] == {
+        "financebench": "numeric",
+        "finqa": "test_100",
+        "tatqa": "test_100",
+        "lofin": "numeric_50",
+    }
+    assert cfg_ns["DATASET_SIZES"] == {
+        "financebench": 52,
+        "finqa": 100,
+        "tatqa": 100,
+        "lofin": 50,
+    }
+    assert sum(cfg_ns["DATASET_SIZES"].values()) == 302
+    # Final output prints Drive-relative path and local results command.
+    report_cell = cells[-2]
+    assert "MyDrive/vg_rag_outputs/" in report_cell
+    assert "uv run python scripts/18_results.py" in report_cell
+    assert "files.download(" in cells[-1]
+
     # GPU check runs before mounting Drive or cloning.
     setup_cell = cells[1]
     assert setup_cell.index("nvidia-smi") < setup_cell.index('drive.mount("/content/drive")')
@@ -585,6 +688,93 @@ def test_baseline_notebook_invariants_and_helpers(tmp_path: Path) -> None:
     no_nl.write_bytes(b'{"sample_id": "s1", "final_answer": "10"}')
     assert ns["repair_trace"](no_nl, {"s1", "s2"}) is False
     assert no_nl.read_bytes().endswith(b"\n")
+
+    # Embedded score_baseline_split.py requires complete exact unique IDs and rejects incomplete/wrong/dup/errors.
+    score_cell = next(c for c in cells if "score_baseline_split.py" in c)
+    score_ns: dict[str, Any] = {}
+    exec(compile(_strip_magic(score_cell), "score_baseline_split.py", "exec"), score_ns)
+    score_fn = score_ns["score"]
+
+    eval_file = tmp_path / "financebench_numeric.jsonl"
+    eval_file.write_text(
+        json.dumps({"sample_id": "s1", "dataset": "financebench", "question": "Q1", "gold_answer": "10", "gold_numeric": 10.0}) + "\n"
+        + json.dumps({"sample_id": "s2", "dataset": "financebench", "question": "Q2", "gold_answer": "20", "gold_numeric": 20.0}) + "\n",
+        encoding="utf-8",
+    )
+    full_trace = tmp_path / "baseline_full.jsonl"
+    full_trace.write_text(
+        json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "latency_seconds": 2.0}) + "\n"
+        + json.dumps({"sample_id": "s2", "mode": "baseline", "question": "Q2", "final_answer": "99", "final_numeric": 99.0, "latency_seconds": 4.0}) + "\n",
+        encoding="utf-8",
+    )
+    stats = score_fn(eval_file, full_trace)
+    assert stats["questions"] == 2 and stats["correct"] == 1 and stats["wrong"] == 1 and stats["refused"] == 0
+
+    incomplete_trace = tmp_path / "baseline_incomplete.jsonl"
+    incomplete_trace.write_text(
+        json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "latency_seconds": 2.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="thiếu hoặc lệch"):
+        score_fn(eval_file, incomplete_trace)
+
+    extra_trace = tmp_path / "baseline_extra.jsonl"
+    extra_trace.write_text(
+        full_trace.read_text(encoding="utf-8")
+        + json.dumps({"sample_id": "s3", "mode": "baseline", "question": "Q3", "final_answer": "30", "final_numeric": 30.0, "latency_seconds": 1.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="thiếu hoặc lệch"):
+        score_fn(eval_file, extra_trace)
+
+    dup_trace = tmp_path / "baseline_dup.jsonl"
+    dup_trace.write_text(
+        json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "latency_seconds": 2.0}) + "\n"
+        + json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "latency_seconds": 2.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="trùng lặp"):
+        score_fn(eval_file, dup_trace)
+
+    err_trace = tmp_path / "baseline_err.jsonl"
+    err_trace.write_text(
+        json.dumps({"sample_id": "s1", "mode": "baseline", "question": "Q1", "final_answer": "10", "final_numeric": 10.0, "latency_seconds": 2.0}) + "\n"
+        + json.dumps({"sample_id": "s2", "mode": "baseline", "question": "Q2", "final_answer": "ERROR (timeout)", "final_numeric": None, "latency_seconds": 2.0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="lỗi thực thi"):
+        score_fn(eval_file, err_trace)
+
+    # Full baseline report validator requires all 4 corpora (302 questions, 52 FinanceBench once).
+    report_cell = next(c for c in cells if "def validate_full_baseline_rows" in c)
+    rep_ns = _extract_functions(
+        report_cell,
+        {"validate_full_baseline_rows"},
+        {"DATASETS": cfg_ns["DATASETS"], "DATASET_SIZES": cfg_ns["DATASET_SIZES"]},
+    )
+    validate_full_baseline_rows = rep_ns["validate_full_baseline_rows"]
+
+    full_baseline_rows = [
+        {"dataset": d, "split": split, "questions": cfg_ns["DATASET_SIZES"][d]}
+        for d, split in cfg_ns["DATASETS"].items()
+    ]
+    validate_full_baseline_rows(full_baseline_rows)
+
+    # Missing corpus or partial/split FinanceBench (15 or 15+37) is rejected before publishing final CSV.
+    with pytest.raises(ValueError, match="Chưa đủ"):
+        validate_full_baseline_rows(full_baseline_rows[:-1])
+    with pytest.raises(ValueError, match="Chưa đủ"):
+        validate_full_baseline_rows(
+            [{"dataset": "financebench", "split": "numeric", "questions": 15}, *full_baseline_rows[1:]]
+        )
+    with pytest.raises(ValueError, match="Chưa đủ"):
+        validate_full_baseline_rows(
+            [
+                {"dataset": "financebench", "split": "numeric_15", "questions": 15},
+                {"dataset": "financebench", "split": "numeric_37", "questions": 37},
+                *full_baseline_rows[1:],
+            ]
+        )
 
 
 def test_qlora_notebook_leakage_checkpoint_and_encode(tmp_path: Path) -> None:

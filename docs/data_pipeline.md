@@ -77,9 +77,9 @@ uv run python scripts/17_audit_benchmark.py --archive PATH --manifest PATH [--tr
 
 | Dữ liệu | Tập | Số câu | Đơn vị bằng chứng | Phạm vi |
 |---|---|---:|---|---|
-| FinanceBench | numeric | 52 | Đoạn được lập chỉ mục | So sánh chung, gồm 15 dev và 37 test |
+| FinanceBench | numeric | 52 | Đoạn được lập chỉ mục | Dùng toàn bộ tập numeric cho mọi phương pháp |
 | FinQA | test_100 | 100 | Dòng bảng hoặc câu văn | So sánh chung |
 | LOFin | numeric_50 | 50 | Trang PDF | So sánh chung |
 | TAT-QA | test_100 | 100 | Bảng hoặc đoạn văn | Baseline |
 
-Tổng 302 câu dùng để phân tích lỗi. Tập so sánh 202 câu là tập con của 302 câu. Các câu dev đã tham gia thiết kế phương pháp, vì vậy nên báo cáo riêng kết quả trên 37 câu test FinanceBench và ghi rõ mọi lần sử dụng nhãn khi phát triển. Không trộn thông tin đáp án hoặc ID bằng chứng chuẩn vào truy vấn của tác tử.
+Tổng 302 câu dùng để phân tích lỗi. Tập so sánh 202 câu là tập con của 302 câu. Báo cáo FinanceBench trên toàn bộ 52 câu. Ghi rõ rằng một phần câu hỏi từng tham gia thiết kế phương pháp, nên kết quả trên tập này không phản ánh một phép thử độc lập hoàn toàn. Không trộn thông tin đáp án hoặc ID bằng chứng chuẩn vào truy vấn của tác tử.

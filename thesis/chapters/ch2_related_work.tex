@@ -1,0 +1,74 @@
+% =====================================================================
+% Chương 2: Cơ sở lý thuyết và nghiên cứu liên quan
+% =====================================================================
+\chapter{Cơ sở lý thuyết và nghiên cứu liên quan}
+\label{ch:related-work}
+
+\section{Sinh tăng cường truy hồi và truy hồi kết hợp}
+\label{sec:rw-rag}
+
+Sinh tăng cường truy hồi (RAG) \cite{lewis2020rag} kết hợp một bộ truy hồi trên kho tài liệu ngoài với một mô hình sinh ngôn ngữ, qua đó giảm sự phụ thuộc vào tri thức ghi nhớ trong tham số và cho phép cập nhật dữ liệu mà không cần huấn luyện lại mô hình. Trong bối cảnh báo cáo tài chính chứa nhiều bảng số liệu, mã chứng khoán, tên chỉ tiêu chuyên ngành và mốc thời gian cụ thể, tìm kiếm thuần ngữ nghĩa bằng vector dày thường bỏ sót các khớp từ khóa chính xác (như mã doanh nghiệp, năm tài chính hoặc ký hiệu thuyết minh), trong khi tìm kiếm thuần từ khóa lại kém nhạy với cách diễn đạt đồng nghĩa.
+
+Do đó, các hệ thống thực tế thường áp dụng \emph{truy hồi kết hợp} (\emph{hybrid retrieval}), đồng thời biểu diễn đoạn văn bản bằng cả vector dày và vector thưa, chẳng hạn thông qua bộ mã hóa đa ngôn ngữ BGE-M3 \cite{bgem3_model}, rồi hợp nhất hai danh sách xếp hạng bằng thuật toán hợp nhất xếp hạng nghịch đảo (RRF) kết hợp lọc siêu dữ liệu theo doanh nghiệp, năm và phạm vi báo cáo.
+
+\section{RAG nhiều bước và tác tử suy luận}
+\label{sec:rw-agentic}
+
+Để khắc phục hạn chế của RAG một lượt trên các câu hỏi cần tổng hợp nhiều nguồn bằng chứng, nhiều công trình đã phát triển các khung suy luận và truy hồi nhiều bước:
+\begin{itemize}
+  \item \textbf{Đan xen suy luận và hành động:} ReAct \cite{yao2023react} để LLM luân phiên tạo lập luận và phát lệnh gọi công cụ tìm kiếm, còn IRCoT \cite{trivedi2023ircot} đan xen truy hồi vào từng bước chuỗi suy luận. Tuy nhiên, cả hai hướng này không có cơ chế kiểm chứng hình thức sau mỗi bước để phát hiện lỗi trích dẫn hay sai kỳ báo cáo.
+  \item \textbf{Tự đánh giá và phản tư:} Self-RAG \cite{asai2024selfrag} huấn luyện mô hình sinh thêm các token phản tư để tự quyết định thời điểm truy hồi và tự đánh giá mức độ bám sát nguồn. Reflexion \cite{shinn2023reflexion} dùng phản hồi từ môi trường ở cuối mỗi lượt thử để LLM tự viết nhận xét cải thiện lượt sau.
+  \item \textbf{Tìm kiếm trên nhiều nhánh và đồng thuận:} Tree of Thoughts \cite{yao2023tot} tổ chức suy luận dưới dạng cây tìm kiếm, Self-Consistency \cite{wang2023selfconsistency} lấy biểu quyết đa số trên nhiều quỹ đạo suy luận độc lập, còn AirRAG \cite{feng2025airrag} kết hợp lập kế hoạch và đánh giá nhiều đường suy luận để định hướng tìm kiếm.
+  \item \textbf{Huấn luyện bộ chấm điểm hoặc học tăng cường:} Search-R1 \cite{jin2025searchr1} tối ưu chính sách truy hồi của LLM bằng học tăng cường dựa trên phần thưởng ở đáp án cuối, trong khi ReARTeR \cite{sun2025rearter} huấn luyện mô hình thưởng theo tiến trình (\emph{process reward model}) kết hợp mô hình giải thích để dẫn đường từng bước.
+\end{itemize}
+
+Bảng~\ref{tab:rw-comparison} đối chiếu vị trí của VG-RAG với các nhóm phương pháp tiêu biểu trên. Điểm khác biệt cốt lõi của VG-RAG là không huấn luyện mô hình đánh giá mới mà tận dụng trực tiếp bộ kiểm chứng tất định dựa trên luật của bài toán tài chính để cung cấp tín hiệu định hướng sau từng hành động. Cần lưu ý rằng trong phần thực nghiệm của khóa luận, các cấu hình đối chứng như ReAct hay tự đánh giá (\texttt{self\_eval}) được triển khai lại trong cùng môi trường slot và công cụ của dự án để so sánh công bằng theo ngân sách, do đó kết quả chỉ phản ánh bản cài đặt tương ứng trong kho mã chứ không phải phép tái lập nguyên bản quy trình huấn luyện của công trình gốc.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Đối chiếu các phương pháp RAG nhiều bước theo cơ chế đánh giá và kiểm tra bằng luật.}
+  \label{tab:rw-comparison}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{} L{3.3cm} L{4.2cm} L{1.7cm} L{2.4cm} L{1.8cm} @{}}
+    \toprule
+    \textbf{Phương pháp} & \textbf{Cơ chế đánh giá} & \textbf{Huấn luyện} & \textbf{Thời điểm tín hiệu} & \textbf{Kiểm tra bằng luật} \\
+    \midrule
+    ReAct \cite{yao2023react} & LLM tự quyết định & Không & Không có & Không \\
+    Self-RAG \cite{asai2024selfrag} & Token phản tư của LLM & Có & Từng đoạn sinh & Không \\
+    Reflexion \cite{shinn2023reflexion} & Phản hồi tác vụ và nhận xét LLM & Không & Sau mỗi lượt thử & Không \\
+    AirRAG \cite{feng2025airrag} & Đồng thuận và định hướng cây suy luận & Không (lõi) & Theo nhánh / chọn đáp án & Không \\
+    Search-R1 \cite{jin2025searchr1} & Học tăng cường theo đáp án cuối & Có (RL) & Cuối quỹ đạo & Không \\
+    ReARTeR \cite{sun2025rearter} & Process reward model & Có & Từng bước & Không \\
+    \midrule
+    \textbf{VG-RAG (khóa luận)} & Bộ kiểm chứng dựa trên luật & Không & Từng bước & Có \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Kiểm chứng bằng chứng, trích dẫn và dự đoán có chọn lọc}
+\label{sec:rw-verification}
+
+Khả năng truy nguyên nguồn gốc là yêu cầu then chốt đối với hệ thống hỏi đáp có độ rủi ro cao. Nghiên cứu ALCE \cite{gao2023alce} hệ thống hóa việc đánh giá chất lượng trích dẫn của LLM dựa trên tính trôi chảy, độ đúng và mức độ được bằng chứng hỗ trợ. Trong miền tài chính, một câu trả lời không chỉ cần trích dẫn đúng trang mà còn phải bảo đảm con số xuất hiện nguyên văn trong ngữ cảnh, khớp đơn vị quy đổi và khớp siêu dữ liệu của kỳ báo cáo.
+
+Gắn liền với kiểm chứng là bài toán \emph{dự đoán có chọn lọc} (\emph{selective prediction}): hệ thống được quyền từ chối trả lời khi không đủ bằng chứng đáng tin cậy. Khi đó, hiệu năng không thể chỉ đánh giá bằng độ chính xác tổng thể (Acc) mà cần đọc đồng thời với độ bao phủ (Cov --- tỷ lệ câu hệ thống chọn trả lời) và độ chính xác có điều kiện (SelAcc --- tỷ lệ trả lời đúng trong số các câu không bị từ chối). Việc tách bạch ba chỉ số này cho phép phân biệt rõ một hệ thống thực sự trả lời đúng nhiều hơn với một hệ thống chỉ tăng tỷ lệ từ chối để giảm số câu sai.
+
+\section{Rò rỉ thông tin tương lai và môi trường khóa thời điểm}
+\label{sec:rw-timelock}
+
+Trong đánh giá ứng dụng LLM cho tài chính, nhiều nghiên cứu chỉ ra hiện tượng thiên lệch nhìn trước (\emph{look-ahead bias}): mô hình hoặc kho truy hồi có thể vô tình sử dụng các báo cáo công bố sau mốc thời điểm đặt câu hỏi, làm phóng đại năng lực thực tế của hệ thống \cite{glasserman2023lookahead,sarkar2024lookahead}.
+
+Để kiểm soát rủi ro này, FinanceHarness \cite{xiao2026financeharness} đề xuất giao thức tìm kiếm theo mốc thời điểm (\emph{point-in-time}) ở tầng môi trường, trong đó mọi truy vấn chỉ được phép nhìn thấy tài liệu có ngày công bố không muộn hơn mốc cắt và agent không truy cập web tự do. Khóa luận kế thừa nguyên tắc lọc theo thời điểm công bố ở tầng công cụ cho toàn bộ thao tác tìm kiếm, mở trang và tra chỉ mục, áp dụng trên kho báo cáo tài chính giữ nguyên ranh giới trang.
+
+\section{Bộ dữ liệu hỏi đáp tài chính quốc tế và tiếng Việt}
+\label{sec:rw-datasets}
+
+Các bộ chuẩn hỏi đáp tài chính tiếng Anh phổ biến có sự phân hóa rõ rệt về cấu trúc bằng chứng và độ khó truy hồi:
+\begin{itemize}
+  \item \textbf{FinQA} \cite{chen2021finqa}: Tập trung vào suy luận số học nhiều bước trên bảng và văn bản trích từ báo cáo thường niên của các doanh nghiệp S\&P 500, kèm chương trình tính toán chuẩn.
+  \item \textbf{TAT-QA} \cite{zhu2021tatqa}: Kết hợp ngữ cảnh lai giữa bảng biểu và đoạn văn giải thích kèm nhãn thang đo đơn vị, đòi hỏi trích xuất và tính toán trên cùng một ngữ cảnh cục bộ.
+  \item \textbf{FinanceBench} \cite{islam2023financebench}: Bộ câu hỏi mở trên hồ sơ công bố 10-K/10-Q thực tế của doanh nghiệp niêm yết tại Mỹ, có đáp án, đoạn bằng chứng và số trang nguồn.
+  \item \textbf{LOFin} \cite{lofin_dataset}: Mở rộng bài toán sang truy hồi miền mở trên tập báo cáo PDF dài nhiều trang, khiến bài toán tìm đúng tài liệu và đúng trang trở thành thách thức lớn.
+\end{itemize}
+
+Đối với tiếng Việt, hệ sinh thái dữ liệu tài chính đang hình thành với các nguồn công khai tiêu biểu như ViNumQA \cite{le2025vinumqa} (suy luận số học với ngữ cảnh cho sẵn), VFRE \cite{nguyen2026vfre} (báo cáo và cặp hỏi đáp phân tích doanh nghiệp Việt Nam), VietFinTab \cite{vietfintab_dataset} (nhận dạng cấu trúc bảng tài chính) và kho báo cáo thường niên OCR Annual Financials \cite{ocr_annual_financials_dataset,tinix2026ocr}. Trong dự án này, bốn bộ chuẩn tiếng Anh có đáp án số và tham chiếu bằng chứng đầy đủ (FinanceBench, FinQA, TAT-QA, LOFin) được dùng cho đánh giá định lượng có tái lập, trong khi VietFinTab và OCR Annual Financials được tích hợp ở tầng chuẩn hóa dữ liệu nhằm chuẩn bị cho việc mở rộng sang báo cáo tài chính tiếng Việt.

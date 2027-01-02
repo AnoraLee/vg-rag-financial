@@ -1,0 +1,167 @@
+% =====================================================================
+% Chương 3: Phương pháp đề xuất
+% =====================================================================
+\chapter{Phương pháp đề xuất}
+\label{ch:methodology}
+
+\section{Tổng quan kiến trúc hệ thống}
+\label{sec:meth-arch}
+
+Hệ thống \path{vg-rag-financial} được thiết kế theo kiến trúc mô-đun tách biệt bốn công đoạn: xử lý dữ liệu (\path{ingestion}), lập chỉ mục (\path{indexing}), truy hồi kết hợp (\path{retrieval}) và suy luận kèm kiểm chứng (\path{pipeline} và \path{agent}). Dữ liệu đầu vào (báo cáo PDF, bảng biểu hoặc đoạn bằng chứng) được chuẩn hóa ký tự Unicode NFC, tách đoạn giữ cấu trúc bảng và khử trùng lặp theo mã băm SHA-256; trong luồng tiền xử lý chuẩn hóa, các tài liệu không đạt tiêu chí chất lượng được cách ly sang thư mục \path{quarantine}.
+
+Ở tầng lập chỉ mục, mỗi đoạn văn bản được mã hóa bằng BGE-M3 \cite{bgem3_model} thành đồng thời vector dày và vector thưa rồi lưu trữ cùng siêu dữ liệu sẵn có (mã doanh nghiệp, năm, quý, phạm vi, số trang, loại tài liệu) trong cơ sở dữ liệu Qdrant cục bộ. Khi truy vấn, bộ truy hồi hợp nhất kết quả tìm kiếm dày và thưa bằng RRF, đồng thời hỗ trợ lọc siêu dữ liệu có cơ chế nới bộ lọc nếu kết quả quá ít và lưu bộ đệm các vector truy vấn gần nhất để tái sử dụng khi tác tử đổi bộ lọc.
+
+Từ cùng một kho chỉ mục và tập câu hỏi đánh giá, hệ thống hỗ trợ hai nhánh xử lý tách biệt nhằm phục vụ so sánh thực nghiệm:
+\begin{itemize}
+  \item \textbf{Nhánh sinh bản nháp (\path{pipeline/}):} Dùng cho \path{baseline} một lượt truy hồi và các đối chứng kiểm chứng mức bản nháp (\texttt{R1}--\texttt{R5}). Mô hình nhận các đoạn văn bản xếp hạng cao nhất và sinh câu trả lời nguyên khối.
+  \item \textbf{Nhánh tác tử theo slot (\path{agent/}):} Dùng cho VG-RAG và các đối chứng theo slot gồm \path{single_pass_slots}, \path{react}, \path{hirec}, \path{retry_on_reject}, \path{self_eval} và \path{voting}. Nhánh này tách câu hỏi thành từng đại lượng cần tìm, thu thập bằng chứng theo bước và kiểm chứng ở mức nhận định đơn lẻ.
+\end{itemize}
+
+% TODO: Chèn sơ đồ kiến trúc tổng thể và sơ đồ vòng lặp VG-RAG vào thư mục figures/ rồi tham chiếu bằng \includegraphics.
+
+\section{Biểu diễn dữ liệu, môi trường khóa thời điểm và phân rã slot}
+\label{sec:meth-representation}
+
+\subsection{Mô hình tài liệu và khóa thời điểm}
+
+Xét câu hỏi $q$ được đặt tại mốc thời điểm $\tau$ trên kho tài liệu $\Kho$. Mỗi tài liệu $d \in \Kho$ được biểu diễn bởi bộ sáu thành phần:
+\begin{equation}
+  d = \bigl(m(d),\ p(d),\ s(d),\ \ell(d),\ \pubop(d),\ d[1..P_d]\bigr),
+  \label{eq:doc-model}
+\end{equation}
+trong đó $m(d)$ là mã hoặc định danh doanh nghiệp, $p(d)$ là kỳ báo cáo (năm tài chính hoặc quý), $s(d) \in \{\text{hợp nhất}, \text{công ty mẹ}\}$ là phạm vi báo cáo, $\ell(d)$ là loại tài liệu, $\pubop(d)$ là thời điểm công bố, và $d[1..P_d]$ là chuỗi văn bản của $P_d$ trang (giữ ranh giới trang để phục vụ trích dẫn).
+
+Theo giao thức khóa thời điểm lấy cảm hứng từ FinanceHarness \cite{xiao2026financeharness}, tập tài liệu hợp lệ tại mốc $\tau$ được xác định là:
+\begin{equation}
+  \Khot = \{\, d \in \Kho : \pubop(d) \le \tau \,\}.
+  \label{eq:timelock}
+\end{equation}
+Phép lọc theo $\tau$ được cài đặt trực tiếp trong mọi công cụ của tác tử (tìm kiếm, mở trang và tra cứu chỉ mục siêu dữ liệu $\mathrm{Idx}_\tau$), không phụ thuộc vào lời nhắc. Trên các bộ dữ liệu công khai hiện tại (như FinanceBench, FinQA và LOFin) chưa có đủ siêu dữ liệu ngày công bố cho từng báo cáo, khóa thời điểm được đặt ở trạng thái tắt khi chạy đánh giá chuẩn; khi cung cấp đầy đủ $\pubop(d)$ và $\tau$, ràng buộc \eqref{eq:timelock} tự động được kích hoạt ở tầng công cụ.
+
+\subsection{Phân rã câu hỏi thành slot và biểu diễn nhận định}
+
+Một bước tiền xử lý dùng LLM chuyển câu hỏi $q$ thành tập đại lượng cần tìm $S(q) = \{\sigma_1, \dots, \sigma_n\}$ theo lược đồ JSON cố định, gồm hai loại:
+\begin{itemize}
+  \item \textbf{Slot tra cứu (\emph{lookup slot}):} Mô tả một đại lượng phải đọc trực tiếp từ báo cáo, gồm tên chỉ tiêu, doanh nghiệp, kỳ báo cáo và phạm vi báo cáo.
+  \item \textbf{Slot dẫn xuất (\emph{derived slot}):} Biểu diễn bằng một biểu thức toán học trên tập các slot thành phần $O(\sigma)$ (ví dụ: chênh lệch, tỷ suất tăng trưởng hoặc tỷ số tài chính).
+\end{itemize}
+
+Kết quả phân rã được kiểm tra cú pháp và tính hợp lệ bằng chương trình (slot dẫn xuất chỉ được tham chiếu các slot đã khai báo). Nếu lần đầu không hợp lệ, hệ thống cho phép gọi lại một lần nữa kèm danh sách lỗi (tối đa $2$ lần gọi LLM cho bước phân rã); nếu vẫn thất bại, hệ thống từ chối với lý do không phân tích được câu hỏi thay vì suy đoán.
+
+Một \emph{nhận định} (\emph{claim}) đề xuất cho slot tra cứu $\sigma$ được biểu diễn là:
+\begin{equation}
+  c = (\sigma,\ v,\ u,\ e,\ d,\ k),
+  \label{eq:claim}
+\end{equation}
+bao gồm giá trị số $v$, đơn vị $u$, câu trích nguyên văn $e$, mã tài liệu $d$ và chỉ số trang (hoặc đoạn) $k$. Tập các nhận định ứng viên đã ghi nhận cho slot $\sigma$ tính tới bước $t$ được ký hiệu là $C_t(\sigma)$.
+
+\section{Bộ kiểm chứng tất định và tín hiệu định hướng \texorpdfstring{$\Phi(s_t)$}{Phi(st)}}
+\label{sec:meth-verifier}
+
+\subsection{Sáu phép kiểm tra mức nhận định}
+
+Bộ kiểm chứng trong \path{src/vg_rag/verifier/claim_checks.py} gồm $K = 6$ phép kiểm tra tất định bằng mã Python (không gọi thêm LLM). Mỗi phép $\chk_j(c) \in \{0, 1\}$ đánh giá một điều kiện cần của nhận định $c$, được tóm tắt trong Bảng~\ref{tab:six-checks}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Sáu phép kiểm tra tất định mức nhận định trong VG-RAG và phản hồi tương ứng.}
+  \label{tab:six-checks}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{} L{1.7cm} L{5.4cm} L{6.3cm} @{}}
+    \toprule
+    \textbf{Ký hiệu} & \textbf{Điều kiện đạt ($\chk_j(c) = 1$)} & \textbf{Phản hồi và gợi ý sửa khi $\chk_j(c) = 0$} \\
+    \midrule
+    $\chk_{\mt{time}}$ & Tài liệu $d$ thỏa $\pubop(d) \le \tau$ (luôn đạt khi không bật mốc $\tau$). & Báo tài liệu nằm ngoài mốc thời điểm hỏi. \\
+    $\chk_{\mt{quote}}$ & Câu trích $e$ xuất hiện nguyên văn trong $d[k]$ sau chuẩn hóa Unicode NFC và khoảng trắng. & Yêu cầu mở lại trang $d[k]$ và trích dẫn nguyên văn. \\
+    $\chk_{\mt{num}}$ & Giá trị $v$ kèm đơn vị $u$ khớp con số trong $e$ sau quy đổi đơn vị (hỗ trợ cả định dạng số tiếng Anh và tiếng Việt, số âm trong ngoặc). & Yêu cầu chọn câu trích chứa đúng con số hoặc chỉnh lại giá trị và đơn vị theo câu trích. \\
+    $\chk_{\mt{ent}}$ & Doanh nghiệp của tài liệu $d$ khớp với doanh nghiệp của slot $\sigma$. & Gợi ý \texttt{SEARCH} lại với bộ lọc doanh nghiệp. \\
+    $\chk_{\mt{per}}$ & Kỳ báo cáo của tài liệu/ngữ cảnh khớp với kỳ của slot $\sigma$. & Gợi ý \texttt{SEARCH} với bộ lọc kỳ hoặc kiểm tra lại cột năm trên trang. \\
+    $\chk_{\mt{scope}}$ & Phạm vi báo cáo (\emph{consolidated} hay \emph{separate}) khớp với slot $\sigma$. & Gợi ý \texttt{SEARCH} lại với bộ lọc phạm vi. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Bên cạnh sáu phép kiểm tra mức nhận định dành cho nhánh tác tử theo slot, kho mã còn duy trì năm luật kiểm chứng mức bản nháp \texttt{R1}--\texttt{R5} (\texttt{rules.py}) cho nhánh \texttt{pipeline/}, lần lượt kiểm tra doanh nghiệp--kỳ--phạm vi (\texttt{R1}), nhất quán đơn vị (\texttt{R2}), đối chiếu số liệu trong bằng chứng (\texttt{R3}), tính lại biểu thức số học bằng trình phân tích \texttt{ast} (\texttt{R4}) và tính đầy đủ của phần báo cáo/thuyết minh (\texttt{R5}). Khóa luận tập trung vào kiến trúc VG-RAG theo slot vì cơ chế này tách biệt rõ từng số liệu nguồn và thực thi nghiêm ngặt điều kiện chỉ trả lời khi toàn bộ số liệu đạt kiểm chứng.
+
+\subsection{Tín hiệu tiến độ và phản hồi cấu trúc}
+
+Với mỗi nhận định $c$, điểm đạt từng phần $g(c)$ và tập các phép kiểm tra không đạt $F(c)$ được định nghĩa là:
+\begin{equation}
+  g(c) = \frac{1}{K}\sum_{j=1}^{K} \chk_j(c), \qquad
+  F(c) = \bigl\{\, j \in \{1, \dots, K\} : \chk_j(c) = 0 \,\bigr\}.
+  \label{eq:partial-score}
+\end{equation}
+Một nhận định vượt qua kiểm chứng toàn phần khi $g(c) = 1$ (tương đương $F(c) = \emptyset$). Tiến độ của từng slot $\sigma \in S(q)$ sau bước $t$ được xác định như sau:
+\begin{equation}
+  \rho_t(\sigma) =
+  \begin{cases}
+    \max_{c \in C_t(\sigma)} g(c), & \text{nếu } \sigma \text{ là slot tra cứu và } C_t(\sigma) \neq \emptyset, \\
+    0, & \text{nếu } \sigma \text{ là slot tra cứu và } C_t(\sigma) = \emptyset, \\
+    \min_{o \in O(\sigma)} \rho_t(o), & \text{nếu } \sigma \text{ là slot dẫn xuất.}
+  \end{cases}
+  \label{eq:slot-progress}
+\end{equation}
+Slot dẫn xuất không có trích dẫn riêng mà phụ thuộc hoàn toàn vào các slot thành phần $O(\sigma)$. Tín hiệu định hướng của trạng thái $s_t$ và tập lỗi cần sửa $\mathcal{F}_t$ là:
+\begin{equation}
+  \Phi(s_t) = \frac{1}{|S(q)|}\sum_{\sigma \in S(q)} \rho_t(\sigma), \qquad
+  \mathcal{F}_t = \bigl\{\, (\sigma, F(c^\star_\sigma)) : \rho_t(\sigma) < 1 \,\bigr\},
+  \label{eq:phi-signal}
+\end{equation}
+trong đó $c^\star_\sigma$ là nhận định đạt điểm $g$ cao nhất hiện có của slot $\sigma$. Tín hiệu $\Phi(s_t) \in [0, 1]$ mang ba đặc tính: hữu hạn, tất định và tính được tức thời mà không cần đáp án chuẩn hay thêm lệnh gọi LLM.
+
+Cần nhấn mạnh giới hạn diễn giải của $\Phi(s_t)$: các phép kiểm tra là \emph{điều kiện cần} về hình thức, truy nguyên nguồn và siêu dữ liệu, không phải điều kiện đủ để bảo đảm đáp án đúng về ngữ nghĩa. Chẳng hạn, một trang bảng có đồng thời cột năm 2022 và 2023 vẫn có thể vượt qua $\chk_{\mt{per}}$ dù mô hình đọc nhầm cột, hoặc mô hình có thể chọn sai chỉ tiêu dòng hay sai công thức ở bước phân rã slot. Do đó, tỷ lệ vượt kiểm chứng luôn phải được báo cáo tách biệt với độ chính xác chấm theo đáp án chuẩn.
+
+\section{Vòng lặp hành động, chọn ứng viên và luật dừng}
+\label{sec:meth-loop}
+
+\subsection{Không gian hành động và lựa chọn ứng viên}
+
+Tại mỗi bước $t$, tác tử tương tác với môi trường thông qua năm loại hành động:
+\begin{itemize}
+  \item \texttt{SEARCH}(truy vấn, bộ lọc siêu dữ liệu): truy hồi các đoạn ứng viên từ Qdrant; các trang trả về được đối chiếu ngay siêu dữ liệu doanh nghiệp, kỳ và phạm vi với các slot đang mở để gắn nhãn cảnh báo không khớp.
+  \item \texttt{OPEN}($d, k$): mở toàn văn nội dung trang hoặc đoạn $(d, k)$ để đọc chi tiết bảng và câu trích.
+  \item \texttt{PROPOSE}($\sigma, v, u, e, d, k$): đề xuất một nhận định cho slot tra cứu $\sigma$ và chạy ngay sáu phép kiểm tra ở Bảng~\ref{tab:six-checks}. Hệ thống lọc bỏ đề xuất lặp lại cùng bộ $(\sigma, v, u, e, d, k)$ đã từng kiểm tra trước đó.
+  \item \texttt{CALC}($\sigma$): yêu cầu chương trình Python tính toán slot dẫn xuất $\sigma$ từ các slot thành phần đã đạt kiểm chứng (LLM không trực tiếp thực hiện phép tính số học).
+  \item \texttt{REFUSE}: tác tử chủ động dừng khi xác định không đủ bằng chứng.
+\end{itemize}
+
+Ở mỗi bước $t$, LLM sinh $N$ hành động ứng viên $\{a_t^{(1)}, \dots, a_t^{(N)}\}$. Sau khi loại bỏ các ứng viên sai định dạng, hệ thống mô phỏng trạng thái kế tiếp $s_{t-1} \oplus a$ và chọn một hành động duy nhất theo tiêu chí tối đa hóa tiến độ giả định:
+\begin{equation}
+  a_t = \arg\max_{a \in \{a_t^{(1)}, \dots, a_t^{(N)}\}} \Phi(s_{t-1} \oplus a).
+  \label{eq:candidate-select}
+\end{equation}
+Các hành động \texttt{SEARCH} và \texttt{OPEN} giúp mở rộng quan sát nhưng giữ nguyên $\Phi$ ở bước chọn; khi hòa điểm, ứng viên hợp lệ đầu tiên được ưu tiên. Các lỗi trong $\mathcal{F}_t$ được chuyển thành phản hồi mẫu ngắn gọn đưa vào ngữ cảnh của bước $t+1$ (có thể tắt bằng tùy chọn \texttt{--no-feedback} trong thí nghiệm ablation).
+
+\subsection{Luật dừng và phân loại từ chối}
+
+Trước khi trả lời, hàm quyết định cuối mở lại trang nguồn của từng nhận định đã chấp nhận để kiểm chứng độc lập lại một lần nữa, giữ nhận định đạt đầu tiên của mỗi slot tra cứu và thực thi biểu thức của slot dẫn xuất. Hệ thống chỉ xuất câu trả lời khi toàn bộ slot nguồn đạt $g(c) = 1$ ($\Phi = 1$) và biểu thức dẫn xuất tính được giá trị hữu hạn. Trong các trường hợp còn lại, hệ thống từ chối và phân loại rõ nguyên nhân:
+\begin{enumerate}
+  \item \textbf{Từ chối mạnh (\emph{hard refusal}):} Chỉ mục $\mathrm{Idx}_\tau(\sigma)$ rỗng đối với một slot tra cứu, cho thấy kho tài liệu hiện có không chứa báo cáo khớp khóa siêu dữ liệu tại mốc hỏi.
+  \item \textbf{Từ chối yếu (\emph{soft refusal}):} Hết ngân sách bước mà $\Phi < 1$, hoặc đạt $\Phi = 1$ nhưng phép tính dẫn xuất không thể thực thi (chẳng hạn mẫu số bằng $0$).
+  \item \textbf{Từ chối chủ động hoặc lỗi phân rã:} Tác tử tự phát hành động \texttt{REFUSE}, hoặc bước tách slot thất bại sau hai lần thử.
+\end{enumerate}
+
+\section{Ngân sách suy luận và phân bổ ứng viên thích nghi}
+\label{sec:meth-budget}
+
+So với RAG một lượt, phương pháp nhiều bước tiêu tốn nhiều lệnh gọi LLM hơn; vì vậy mọi so sánh trong khóa luận đều cố định cùng một ngân sách $B = 18$ lần gọi sinh hành động sau bước phân rã slot (tổng tối đa $19$ lần gọi nếu phân rã thành công ngay và $20$ lần nếu phải thử lại lần hai). Với cấu hình tĩnh $T \times N = 18$, có sự đánh đổi rõ rệt:
+\begin{itemize}
+  \item \textbf{T6/N3} ($T=6$ bước, $N=3$ ứng viên/bước): Tạo độ đa dạng ứng viên cao hơn mỗi bước nhưng dễ hết lượt đối với câu hỏi cần tìm kiếm rồi đề xuất nhiều số liệu nguồn (ví dụ câu cần $1$ lần tìm kiếm và $6$ số nguồn đòi hỏi ít nhất $7$ bước).
+  \item \textbf{T9/N2} ($T=9$ bước, $N=2$ ứng viên/bước): Cấu hình cân bằng mặc định trong bộ đối chứng, tăng trần số hành động lên $9$ bước.
+  \item \textbf{T18/N1} ($T=18$ bước, $N=1$ ứng viên/bước): Tối đa hóa độ sâu số bước nhưng không còn khả năng chọn lọc giữa nhiều ứng viên tại từng bước.
+\end{itemize}
+
+Để khai thác đồng thời khả năng đi sâu và khả năng chọn lọc ứng viên trong cùng ngân sách $B = 18$, kho mã cung cấp chính sách phân bổ thích nghi \texttt{vg\_rag\_adaptive}. Tại đầu bước $t$, gọi $b$ là số lần gọi còn lại và $u$ là số slot tra cứu chưa đạt kiểm chứng. Chính sách chỉ dùng trạng thái quan sát được của tác tử (không đọc nhãn hay bằng chứng chuẩn):
+\begin{enumerate}
+  \item Dừng ngay khi $b = 0$ hoặc đạt điều kiện kết thúc.
+  \item Đặt mức ứng viên mong muốn $k = 2$ ở bước đầu hoặc khi bước liền trước vừa mở thêm trang mới hoặc làm tăng $\Phi$; ngược lại (khi không có tiến triển), tăng $k = 3$ để mở rộng phương án.
+  \item Dự trữ tối thiểu một lần gọi cho mỗi slot còn thiếu bằng cách đặt
+  \begin{equation}
+    N_t = \min\bigl(k,\ \max(1,\ b - u)\bigr),
+    \label{eq:adaptive-n}
+  \end{equation}
+  sau đó sinh $N_t$ ứng viên, trừ $N_t$ khỏi $b$ và thực thi một hành động theo công thức~\eqref{eq:candidate-select}.
+\end{enumerate}
+
+Giá trị $b, u, N_t$, số trang mới và biến thiên $\Phi$ được ghi vào nhật ký từng bước (\emph{trace}) để phục vụ kiểm chứng giả thuyết RQ3 trong Chương~\ref{ch:experiments}.
