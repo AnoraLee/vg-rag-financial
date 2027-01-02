@@ -2,6 +2,8 @@ import runpy
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from vg_rag.agent.environment import RetrieverEnvironment, page_from_chunk
 from vg_rag.agent.loop import Episode
 from vg_rag.agent.slots import Decomposition
@@ -75,3 +77,66 @@ def test_tatqa_excerpt_id_does_not_establish_company_or_reporting_scope():
         "ent",
         "scope",
     ]
+
+
+def test_build_finqa_filters_punctuation_only_preserves_indexes_numbers_and_duplicates():
+    row = {
+        "id": "EX/2020/page_1.pdf-1",
+        "table": [["Metric", "2020"], ["Sales", "42"]],
+        "pre_text": [".", "   ", "12 .", "See note 5."],
+        "post_text": ["...", "-", "0", "See note 5.", "Costs were 12."],
+        "qa": {
+            "question": "What were sales?",
+            "answer": "42",
+            "exe_ans": 42,
+            "gold_inds": {"table_1": "", "text_2": "", "text_6": "", "text_8": ""},
+        },
+    }
+    samples, chunks = PREPARE["build_finqa"]([row])
+    assert len(samples) == 1
+    text_chunks = [c for c in chunks if not c.metadata.is_table]
+    assert [c.chunk_id for c in text_chunks] == [
+        "EX/2020/page_1.pdf:text_2",
+        "EX/2020/page_1.pdf:text_3",
+        "EX/2020/page_1.pdf:text_6",
+        "EX/2020/page_1.pdf:text_7",
+        "EX/2020/page_1.pdf:text_8",
+    ]
+    assert [c.text for c in text_chunks] == [
+        "EX 2020 annual report\n12 .",
+        "EX 2020 annual report\nSee note 5.",
+        "EX 2020 annual report\n0",
+        "EX 2020 annual report\nSee note 5.",
+        "EX 2020 annual report\nCosts were 12.",
+    ]
+    assert samples[0].gold_evidence_ids == [
+        "EX/2020/page_1.pdf:table_1",
+        "EX/2020/page_1.pdf:text_2",
+        "EX/2020/page_1.pdf:text_6",
+        "EX/2020/page_1.pdf:text_8",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pre_text", "gold_key"),
+    [
+        (["."], "text_0"),
+        (["   "], "text_0"),
+        (["Revenue was 42."], "text_99"),
+    ],
+)
+def test_build_finqa_raises_explicit_error_on_dangling_gold_evidence(pre_text, gold_key):
+    row = {
+        "id": "EX/2020/page_1.pdf-1",
+        "table": [["Metric", "2020"], ["Sales", "42"]],
+        "pre_text": pre_text,
+        "post_text": [],
+        "qa": {
+            "question": "What were sales?",
+            "answer": "42",
+            "exe_ans": 42,
+            "gold_inds": {gold_key: ""},
+        },
+    }
+    with pytest.raises(ValueError, match="dangling gold evidence"):
+        PREPARE["build_finqa"]([row])

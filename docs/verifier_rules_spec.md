@@ -43,3 +43,12 @@ relative_tolerance: 0.01
 absolute_tolerance: 0.0001
 auto_correct_r4_only: true
 ```
+
+## 3. Giới hạn của luật và cách diễn giải
+
+- `check_per` chấp nhận kỳ khớp metadata hoặc kỳ xuất hiện trong nội dung theo quy tắc phân tích năm và quý. Trên một trang có cả hai cột 2022 và 2023, một số ở cột 2022 vẫn có thể vượt qua phép kiểm tra cho năm 2023.
+- `check_num` đối chiếu số trong câu trích. Khi nguồn in số âm, luật có thể chấp nhận cả trị tuyệt đối. Nếu thiếu đơn vị nguồn, phép đối chiếu chỉ xét chữ số. Cần kiểm tra thủ công dấu, thang đo và nhãn dòng trong phân tích lỗi.
+- Với slot nguồn, `slot_progress` lấy điểm cao nhất trong các nhận định đã ghi, mặc định 0. Với slot dẫn xuất, điểm bằng tiến độ nhỏ nhất của các toán hạng. Phiên bản hiện tại có thể cho điểm tối đa dù mô hình chọn nhầm công thức.
+- `decide` thực hiện kiểm tra cuối độc lập. Thiếu số liệu hợp lệ hoặc công thức không tính được dẫn đến từ chối yếu. Từ chối mạnh phản ánh danh mục tài liệu hiện có và metadata của nó. Một lỗi tách slot hoặc thiếu metadata có thể gây từ chối dù báo cáo thực tế có chứa số liệu.
+
+Khi so sánh, tách tỷ lệ vượt kiểm chứng khỏi độ chính xác theo đáp án chuẩn. Quy tắc chấm số trong [metrics.py](../src/vg_rag/eval/metrics.py) dùng ngưỡng riêng, khác ngưỡng của R4.

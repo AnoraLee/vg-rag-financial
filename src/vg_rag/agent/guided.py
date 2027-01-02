@@ -45,6 +45,38 @@ def vg_rag_config(
     )
 
 
+def vg_rag_adaptive_config(
+    max_steps: int = 18,
+    call_budget: int = 18,
+    base_candidates: int = 2,
+    stall_candidates: int = 3,
+    candidate_temperature: float = 0.7,
+    feedback: bool = True,
+    tag_pages: bool = True,
+    strong_refusal: bool = True,
+) -> AgentConfig:
+    """Progress-aware adaptive VG-RAG (B = 18 calls after slot decomposition, up to 18 steps).
+
+    Only valid with the deterministic rule verifier (`VerifierGuidedPipeline`). Reserves one
+    call per open lookup slot (`N = min(k, max(1, b - u))`) and increases `k` from
+    `base_candidates` (2) to `stall_candidates` (3) after a step with neither a new page
+    nor an increase in Phi.
+    """
+    return AgentConfig(
+        max_steps=max_steps,
+        candidates=max(base_candidates, stall_candidates),
+        candidate_temperature=candidate_temperature,
+        feedback=feedback,
+        tag_pages=tag_pages,
+        strong_refusal=strong_refusal,
+        stop_at_phi=True,
+        call_budget=call_budget,
+        adaptive_candidates=True,
+        adaptive_base_candidates=base_candidates,
+        adaptive_stall_candidates=stall_candidates,
+    )
+
+
 class VerifierGuidedPipeline(AgentPipeline):
     """VG-RAG. The loop is `AgentPipeline`; this class only fixes its name and its settings."""
 
@@ -57,3 +89,5 @@ class VerifierGuidedPipeline(AgentPipeline):
         config: AgentConfig | None = None,
     ) -> None:
         super().__init__(llm, environment_factory, config or vg_rag_config())
+        if self.config.adaptive_candidates:
+            self.mode = "vg_rag_adaptive"

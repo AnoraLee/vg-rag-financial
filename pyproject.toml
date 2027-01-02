@@ -75,6 +75,7 @@ single_pass_slots = { script = "08_run_agent.py", args = ["--mode", "single_pass
 single_pass_slots_unchecked = { script = "08_run_agent.py", args = ["--mode", "single_pass", "--no-final-check", "--numeric-only"] }
 vg_rag_t18_n1 = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only", "--max-steps", "18", "--candidates", "1"] }
 vg_rag_t9_n2 = { script = "08_run_agent.py", args = ["--mode", "vg_rag", "--numeric-only", "--max-steps", "9", "--candidates", "2"] }
+vg_rag_adaptive = { script = "08_run_agent.py", args = ["--mode", "vg_rag_adaptive", "--numeric-only"] }
 closed_book = { script = "06_run_extra_baselines.py", args = ["--mode", "closed_book"] }
 oracle = { script = "06_run_extra_baselines.py", args = ["--mode", "oracle"] }
 baseline = { script = "03_run_baseline.py", args = [] }

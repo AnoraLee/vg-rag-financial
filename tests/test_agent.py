@@ -34,13 +34,17 @@ from vg_rag.agent import (
     vg_rag_config,
     vote,
 )
-from vg_rag.agent.loop import action_name, slots_trace
+from vg_rag.agent.guided import vg_rag_adaptive_config
+from vg_rag.agent.loop import action_name, adaptive_step_width, slots_trace
 from vg_rag.agent.react import REFUSED_TEXT
 from vg_rag.agent.self_eval import verdict_from_reply
 from vg_rag.agent.slots import EXAMPLES, build_decompose_prompt
 from vg_rag.agent.turns import reply_shape
+from vg_rag.cli import build_preset_command, find_repo_root, load_cli_settings
+from vg_rag.eval.naming import build_run_name
+from vg_rag.eval.trace_view import last_phi, step_marks
 from vg_rag.schemas import ChunkMetadata, DocumentChunk, RetrievedChunk
-from vg_rag.verifier.claim_checks import Claim, Slot, SourcePage
+from vg_rag.verifier.claim_checks import Claim, ClaimVerdict, Slot, SourcePage
 
 TAU = date(2024, 3, 15)
 TABLE = "Đơn vị tính: tỷ đồng\nChỉ tiêu Năm 2023 Năm 2022\nLợi nhuận sau thuế {a} {b}\n"
@@ -1502,4 +1506,355 @@ def test_turn_baselines_do_not_use_the_index_before_the_publication_date() -> No
     spent = again.run(QUESTION, "t10", tau=BEFORE_PUBLICATION)
     assert spent.num_steps == 18
     assert actions(spent)[-1] == "refused (weak): s1: no claim was proposed"
+
+
+# --- Adaptive VG-RAG ---------------------------------------------------------------------
+
+
+def adaptive_guided(
+    replies: list[dict[str, Any]],
+    pages: list[SourcePage] | None = None,
+    **switches: Any,
+) -> tuple[VerifierGuidedPipeline, ScriptedLLM]:
+    llm = ScriptedLLM(replies)
+    corpus = PAGES if pages is None else pages
+    pipeline = VerifierGuidedPipeline(
+        llm=llm,
+        environment_factory=lambda tau: InMemoryEnvironment(corpus, tau=tau),
+        config=vg_rag_adaptive_config(**switches),
+    )
+    return pipeline, llm
+
+
+def _n_lookup_slots(count: int, with_derived: bool = False) -> dict[str, Any]:
+    ids = [f"s{i}" for i in range(1, count + 1)]
+    slots: list[dict[str, Any]] = [dict(S1, id=key) for key in ids]
+    if with_derived:
+        answer = f"s{count + 1}"
+        slots.append({"id": answer, "formula": " + ".join(ids), "unit": "tỷ"})
+        return {"slots": slots, "answer": answer}
+    return {"slots": slots, "answer": "s1"}
+
+
+def test_adaptive_step_width_uses_only_observable_budget_open_slots_and_progress() -> None:
+    # b = 0 stops before requesting generation.
+    assert adaptive_step_width(budget_left=0, open_slots=2, prev_progress=True) == (2, 0)
+    assert adaptive_step_width(budget_left=0, open_slots=2, prev_progress=False) == (3, 0)
+    # Section 4 examples: (b=5, u=4) -> N=1; (b=8, u=2, stall) -> N=3.
+    assert adaptive_step_width(budget_left=5, open_slots=4, prev_progress=True) == (2, 1)
+    assert adaptive_step_width(budget_left=5, open_slots=4, prev_progress=False) == (3, 1)
+    assert adaptive_step_width(budget_left=8, open_slots=2, prev_progress=False) == (3, 3)
+    # b <= u reserves a single call for the current step without exceeding b.
+    assert adaptive_step_width(budget_left=4, open_slots=4, prev_progress=False) == (3, 1)
+    assert adaptive_step_width(budget_left=2, open_slots=4, prev_progress=False) == (3, 1)
+    assert adaptive_step_width(budget_left=1, open_slots=1, prev_progress=False) == (3, 1)
+    # Section 5 ablation: fixed k = 2 with reserve still protects open slots.
+    assert adaptive_step_width(budget_left=8, open_slots=2, prev_progress=False, stall_candidates=2) == (2, 2)
+    assert adaptive_step_width(budget_left=5, open_slots=4, prev_progress=False, stall_candidates=2) == (2, 1)
+
+
+def test_adaptive_stops_before_generation_when_budget_is_zero() -> None:
+    pipeline, llm = adaptive_guided([SLOTS_ONE, SEARCH], call_budget=0)
+
+    result = pipeline.run(QUESTION, "a-b0", tau=TAU)
+
+    assert result.mode == "vg_rag_adaptive"
+    assert result.verified is False
+    assert result.num_steps == 1  # slot call only; no action generation requested
+    assert len(llm.prompts) == 1
+    assert actions(result) == ["refused (weak): s1: no claim was proposed"]
+
+
+def test_adaptive_allocates_one_candidate_when_budget_is_at_or_below_open_slots() -> None:
+    slots_four = _n_lookup_slots(4)
+    # b = 3 < u = 4: spends 1 call per step, never exceeds b, deterministic temperature.
+    pipeline, llm = adaptive_guided(
+        [
+            slots_four,
+            SEARCH,
+            {"action": "OPEN", "page": "P1"},
+            propose("s1", 680, "P1"),
+            propose("s2", 680, "P1"),  # must never be requested
+        ],
+        call_budget=3,
+    )
+
+    result = pipeline.run(QUESTION, "a-bleq", tau=TAU)
+
+    assert result.verified is False
+    assert result.num_steps == 4  # 1 slot call + 3 single-candidate steps
+    assert len(llm.prompts) == 4
+    assert llm.temperatures == [None, None, None, None]
+    lines = actions(result)
+    assert "policy adaptive(init) b=3->2 u=4 k=2 N=1 cost=1 new_pages=2" in lines[0]
+    assert "policy adaptive(progress) b=2->1 u=4 k=2 N=1 cost=1 new_pages=0" in lines[1]
+    assert "policy adaptive(stall) b=1->0 u=4 k=3 N=1 cost=1 new_pages=0" in lines[2]
+    assert "Call budget left: 3 (this step uses 1)" in llm.prompts[1]
+    assert "Steps left (at most): 3" in llm.prompts[1]
+    assert lines[-1].startswith("refused (weak): s2: no claim was proposed")
+
+
+def test_adaptive_reserves_budget_at_b5_u4_and_completes_all_four_slots() -> None:
+    slots_four = _n_lookup_slots(4, with_derived=True)
+    # b = 5, u = 4: reserve clamps N = min(k, max(1, 5 - 4)) = 1 so 1 SEARCH + 4 PROPOSE fits.
+    pipeline, llm = adaptive_guided(
+        [
+            slots_four,
+            SEARCH,
+            propose("s1", 680, "P1"),
+            propose("s2", 680, "P1"),
+            propose("s3", 680, "P1"),
+            propose("s4", 680, "P1"),
+        ],
+        call_budget=5,
+    )
+
+    result = pipeline.run(QUESTION, "a-b5u4", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(4 * 680.0)
+    assert result.num_steps == 6  # 1 slot call + 5 single-candidate steps
+    assert llm.temperatures == [None] * 6
+    lines = actions(result)
+    assert "policy adaptive(init) b=5->4 u=4 k=2 N=1 cost=1 new_pages=2" in lines[0]
+    assert "policy adaptive(progress) b=4->3 u=4 k=2 N=1 cost=1 new_pages=0" in lines[1]
+    assert "policy adaptive(progress) b=3->2 u=3 k=2 N=1 cost=1 new_pages=0" in lines[2]
+    assert "policy adaptive(progress) b=2->1 u=2 k=2 N=1 cost=1 new_pages=0" in lines[3]
+    assert "policy adaptive(progress) b=1->0 u=1 k=2 N=1 cost=1 new_pages=0" in lines[4]
+    assert lines[5] == "answered"
+    assert "Call budget left: 5 (this step uses 1)" in llm.prompts[1]
+    assert "Steps left (at most): 5" in llm.prompts[1]
+
+
+def test_adaptive_tracks_new_pages_stall_and_phi_increase_and_prompt_budget_distinction() -> None:
+    # Add a third page with distinct keyword so a later SEARCH discovers a new page after a stall.
+    extra_page = D1.model_copy(
+        update={
+            "doc_id": "d4",
+            "page": 5,
+            "text": "Ghi chú đặc biệt: doanh thu phụ trợ 100 tỷ đồng.",
+            "source_id": "chunk-d4",
+        }
+    )
+    search_extra = {"action": "SEARCH", "query": "doanh thu phụ trợ"}
+    open_p1 = {"action": "OPEN", "page": "P1"}
+    bad_scope = propose("s1", 420, "P2", QUOTE_D2)  # fails scope -> Phi increases 0.00 -> 0.28, u stays 2
+    bad_num = propose("s1", 999, "P2", QUOTE_D2)  # lower g than bad_scope -> no Phi gain
+
+    # Start with call_budget = 14 so after step 1 (N=2, b=14->12), step 2 (OPEN, N=2, b=12->10 -> stall),
+    # wait: start at call_budget = 12 so step 1 (N=2, b=12->10, new_pages=2), step 2 (OPEN, N=2, b=10->8, stall),
+    # step 3 hits exact Section 4 example b=8, u=2, stall -> k=3, N=3 (b=8->5)!
+    pipeline, llm = adaptive_guided(
+        [
+            SLOTS_GROWTH,
+            # Step 1 (init, b=12, u=2 -> k=2, N=2): SEARCH finds P1, P2 (new_pages=2 -> progress)
+            SEARCH, SEARCH,
+            # Step 2 (progress, b=10, u=2 -> k=2, N=2): OPEN P1 (new_pages=0, phi unchanged -> stall)
+            open_p1, open_p1,
+            # Step 3 (stall, b=8, u=2 -> k=3, N=3): SEARCH finds new page P3 (new_pages=1 -> progress!)
+            search_extra, search_extra, search_extra,
+            # Step 4 (progress, b=5, u=2 -> k=2, N=2): bad_num fails worse/none -> wait, bad_scope raises phi!
+            # First test stall again via bad_num? Wait: bad_num has g=4/6 > 0 so it would raise phi!
+            # Instead repeat an invalid action at step 4 to stall (b=5->3, u=2 -> k=2, N=2 -> stall),
+            {"action": "DANCE"}, {"action": "DANCE"},
+            # Step 5 (stall, b=3, u=2 -> k=3, N=min(3, max(1, 3-2))=1): bad_scope raises Phi 0.00 -> 0.28!
+            bad_scope,
+            # Step 6 (progress from Phi gain, b=2, u=2 -> k=2, N=1): bad_num does not raise Phi -> stall
+            bad_num,
+            # Step 7 (stall, b=1, u=2 -> k=3, N=1): REFUSE early / exhausts budget
+            propose("s1", 680, "P1"),
+        ],
+        pages=[D1, D2, extra_page],
+        call_budget=12,
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "a-progress", tau=TAU)
+
+    lines = actions(result)
+    assert "policy adaptive(init) b=12->10 u=2 k=2 N=2 cost=2 new_pages=2" in lines[0]
+    assert "policy adaptive(progress) b=10->8 u=2 k=2 N=2 cost=2 new_pages=0" in lines[1]
+    assert "policy adaptive(stall) b=8->5 u=2 k=3 N=3 cost=3 new_pages=1" in lines[2]
+    assert "policy adaptive(progress) b=5->3 u=2 k=2 N=2 cost=2 new_pages=0" in lines[3]
+    assert "phi 0.00 -> 0.28" in lines[4]
+    assert "policy adaptive(stall) b=3->2 u=2 k=3 N=1 cost=1 new_pages=0" in lines[4]
+    # Phi increased in step 5 even though u stayed 2 -> step 6 resets k=2 (progress).
+    assert "phi 0.28 -> 0.28" in lines[5]
+    assert "policy adaptive(progress) b=2->1 u=2 k=2 N=1 cost=1 new_pages=0" in lines[5]
+    assert "policy adaptive(stall) b=1->0 u=2 k=3 N=1 cost=1 new_pages=0" in lines[6]
+    assert result.num_steps == 1 + 12  # exact budget spent, never exceeded
+    assert last_phi(result) == pytest.approx(0.33)
+    assert step_marks(result) == "S O S ? P- P- P+"
+
+    # Prompt distinguishes remaining call budget from executable steps (b=8, N=3 -> at most 6 steps).
+    step3_prompt = llm.prompts[1 + 2 + 2]
+    assert "Call budget left: 8 (this step uses 3)" in step3_prompt
+    assert "Steps left (at most): 6" in step3_prompt
+    # Temperature is 0.7 when N > 1 and None when N == 1 (and slot call is None).
+    assert llm.temperatures == [None] + [0.7] * 2 + [0.7] * 2 + [0.7] * 3 + [0.7] * 2 + [None] * 3
+
+
+def test_adaptive_stops_early_on_phi_one_and_on_agent_refusal() -> None:
+    # Early stop at Phi = 1.0.
+    solved, llm_solved = adaptive_guided(
+        [
+            SLOTS_GROWTH,
+            SEARCH, SEARCH,
+            propose("s1", 420, "P2", QUOTE_D2), propose("s1", 680, "P1"),
+            propose("s2", 500, "P1"), SEARCH,
+        ]
+    )  # fmt: skip
+    res_ok = solved.run(QUESTION, "a-early-ok", tau=TAU)
+    assert res_ok.verified is True
+    assert res_ok.final_numeric == pytest.approx(36.0)
+    assert res_ok.num_steps == 1 + 2 + 2 + 2  # stopped with 12 calls unused
+    assert len(llm_solved.prompts) == 7
+    assert actions(res_ok)[-1] == "answered"
+
+    # Early stop on agent REFUSE.
+    refused, llm_ref = adaptive_guided(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH,
+            {"action": "REFUSE", "reason": "missing figure"},
+            {"action": "REFUSE", "reason": "missing figure"},
+        ]
+    )  # fmt: skip
+    res_ref = refused.run(QUESTION, "a-early-ref", tau=TAU)
+    assert res_ref.verified is False
+    assert res_ref.num_steps == 1 + 2 + 2
+    assert len(llm_ref.prompts) == 5
+    assert actions(res_ref)[-1] == "refused (agent): missing figure; s1: no claim was proposed"
+
+
+def test_adaptive_refuses_when_evidence_is_missing_strong_and_weak() -> None:
+    # Strong refusal before publication date: spends 0 rollout calls.
+    strong, llm_strong = adaptive_guided([SLOTS_GROWTH])
+    res_strong = strong.run(QUESTION, "a-strong", tau=BEFORE_PUBLICATION)
+    assert res_strong.verified is False
+    assert res_strong.num_steps == 1
+    assert len(llm_strong.prompts) == 1
+    assert actions(res_strong) == [
+        "refused (strong): s1: no document for this slot is available at the question date; "
+        "s2: no document for this slot is available at the question date"
+    ]
+
+    # Weak refusal when strong_refusal is off and no valid evidence can be proposed.
+    weak, _ = adaptive_guided([SLOTS_ONE], strong_refusal=False)
+    res_weak = weak.run(QUESTION, "a-weak", tau=BEFORE_PUBLICATION)
+    assert res_weak.verified is False
+    assert res_weak.num_steps == 19  # 1 slot call + at most 18 rollout calls
+    assert actions(res_weak)[-1] == "refused (weak): s1: no claim was proposed"
+
+
+def test_adaptive_slot_retry_keeps_full_18_call_rollout_budget_and_never_exceeds_cap() -> None:
+    bad_slots = {"slots": [{**S1, "ticker": "QQQ"}]}
+    # Slot decomposition takes 2 calls (1 retry); rollout gets full B = 18 calls -> total 20.
+    pipeline, llm = adaptive_guided([bad_slots, SLOTS_ONE])
+
+    result = pipeline.run(QUESTION, "a-retry-cap", tau=TAU)
+
+    assert result.verified is False
+    assert result.num_steps == 20  # 2 slot calls + 18 rollout calls
+    assert len(llm.prompts) == 20
+    # Rollout step costs sum to exactly 18 and step count <= 18.
+    rollout_steps = [step for step in result.steps if "policy adaptive(" in step.action_taken]
+    assert 1 <= len(rollout_steps) <= 18
+    total_cost = sum(int(step.action_taken.split("cost=")[1].split()[0]) for step in rollout_steps)
+    assert total_cost == 18
+    assert rollout_steps[-1].action_taken.split("b=")[1].split()[0].endswith("->0")
+    assert actions(result)[-1] == "refused (weak): s1: no claim was proposed"
+
+
+def test_adaptive_handles_six_lookup_slots_within_18_calls() -> None:
+    slots_six = _n_lookup_slots(6, with_derived=True)
+    # 1 SEARCH + 6 PROPOSE = 7 actions (> T6/N3's 6-step cap), easily within B = 18 calls.
+    replies: list[dict[str, Any]] = [slots_six, SEARCH, SEARCH]
+    for idx in range(1, 7):
+        replies.extend([propose(f"s{idx}", 680, "P1"), SEARCH])
+    pipeline, _ = adaptive_guided(replies)
+
+    result = pipeline.run(QUESTION, "a-six-slots", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(6 * 680.0)
+    assert result.num_steps <= 19  # 1 slot + 7 * 2 = 15 calls
+
+
+def test_adaptive_requires_vg_rag_and_rule_verifier_only() -> None:
+    with pytest.raises(ValueError, match="deterministic rule verifier"):
+        SelfEvalSearchPipeline(ScriptedLLM([]), in_memory, config=vg_rag_adaptive_config())
+
+    with pytest.raises(ValueError, match="stop_at_phi"):
+        ReActPipeline(
+            ScriptedLLM([]),
+            in_memory,
+            config=AgentConfig(adaptive_candidates=True, call_budget=18),
+        )
+
+    def custom_judge(claim: Claim, slot: Slot, page: SourcePage | None, tau: date | None) -> ClaimVerdict:
+        return ClaimVerdict(checks={name: True for name in ("time", "quote", "num", "ent", "per", "scope")})
+
+    with pytest.raises(ValueError, match="deterministic rule verifier"):
+        VerifierGuidedPipeline.__base__(
+            ScriptedLLM([]), in_memory, config=vg_rag_adaptive_config(), judge=custom_judge
+        )
+
+    with pytest.raises(ValueError, match="call_budget"):
+        VerifierGuidedPipeline(
+            ScriptedLLM([]),
+            in_memory,
+            config=vg_rag_adaptive_config(call_budget=-1),
+        )
+
+
+def test_self_eval_preserves_judging_every_distinct_propose_candidate() -> None:
+    # Existing selection judges every distinct PROPOSE candidate without short-circuiting.
+    pipeline, llm = self_eval(
+        [
+            SLOTS_ONE,
+            SEARCH, SEARCH, SEARCH,
+            propose("s1", 680, "P1"), propose("s1", 420, "P2", QUOTE_D2), propose("s1", 500, "P1"),
+            ACCEPT, WRONG_SCOPE, WRONG_NUMBER,
+        ]
+    )  # fmt: skip
+
+    result = pipeline.run(QUESTION, "e-preserve-choose", tau=TAU)
+
+    assert result.verified is True
+    assert result.final_numeric == pytest.approx(680.0)
+    assert sum(JUDGE_QUESTION in prompt for prompt in llm.prompts) == 3
+    assert result.steps[2].action_taken.endswith("candidate 1 of 3")
+
+
+def test_adaptive_preset_is_separate_and_preserves_old_presets_and_defaults() -> None:
+    root = find_repo_root()
+    settings = load_cli_settings(root)
+    presets = settings["presets"]
+
+    assert "vg_rag_adaptive" in presets
+    assert "vg_rag_adaptive" not in settings["default_suite"]
+    assert presets["vg_rag"]["args"] == ["--mode", "vg_rag", "--numeric-only"]
+    assert presets["vg_rag_t9_n2"]["args"] == [
+        "--mode", "vg_rag", "--numeric-only", "--max-steps", "9", "--candidates", "2",
+    ]
+    assert presets["vg_rag_t18_n1"]["args"] == [
+        "--mode", "vg_rag", "--numeric-only", "--max-steps", "18", "--candidates", "1",
+    ]
+
+    run_name = build_run_name("financebench", "numeric", "vg_rag_adaptive", "qwen3:14b")
+    assert run_name == "financebench__numeric__vg_rag_adaptive__qwen3-14b"
+    assert run_name != build_run_name("financebench", "numeric", "vg_rag", "qwen3:14b")
+
+    cmd = build_preset_command(
+        "vg_rag_adaptive",
+        settings=settings,
+        repo_root=root,
+        dataset="financebench",
+        eval_file="data/eval/financebench_numeric.jsonl",
+        llm_config="configs/llm_ollama.yaml",
+        run_name=run_name,
+    )
+    assert cmd[1].endswith("08_run_agent.py")
+    assert "--mode" in cmd and "vg_rag_adaptive" in cmd
+    assert "--numeric-only" in cmd
 

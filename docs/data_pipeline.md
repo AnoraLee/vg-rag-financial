@@ -48,7 +48,7 @@ Khi có `manifest.json`, bước làm sạch chỉ đọc các tệp đã chọn
 
 Hai tập `test_100` dùng 100 câu từ phần test công khai của mỗi nguồn. Script sắp ID bằng SHA-256, chọn tối đa một câu cho mỗi trang FinQA hoặc ngữ cảnh TAT-QA và lưu danh sách ID ở `data/eval/fixed_sets/`. Mỗi bộ có collection Qdrant riêng. Chỉ bảng và văn bản nguồn được lập chỉ mục.
 
-- **FinQA** chọn đáp án số có thể đọc trực tiếp và khớp với kết quả chương trình trong sai số làm tròn. Câu hỏi có thêm mã công ty và năm báo cáo. Script loại các báo cáo nằm trong bộ LOFin 50 vì 48 câu LOFin có nguồn gốc FinQA. Bằng chứng được ánh xạ tới dòng bảng hoặc câu văn. [FinQA, Chen và cộng sự](https://github.com/czyssrs/FinQA)
+- **FinQA** chọn đáp án số có thể đọc trực tiếp và khớp với kết quả chương trình trong sai số làm tròn. Câu hỏi có thêm mã công ty và năm báo cáo. Script loại các báo cáo nằm trong bộ LOFin 50 vì 48 câu LOFin có nguồn gốc FinQA. Bằng chứng được ánh xạ tới dòng bảng hoặc câu văn. Các bản dựng FinQA mới bỏ qua câu chỉ gồm dấu câu (như dấu chấm đơn `.`); lưu ý gói lưu trữ baseline `721b1fa97a98` được dựng trước thay đổi này. [FinQA, Chen và cộng sự](https://github.com/czyssrs/FinQA)
 - **TAT-QA** chọn câu số học có đáp án số và vị trí bằng chứng. Câu hỏi và đoạn nguồn dùng chung mã ngữ cảnh vì đề gốc tham chiếu một bảng cụ thể. Nếu nhãn có thang đo, câu hỏi yêu cầu trả lời theo thang đó. Bằng chứng được chấm ở mức bảng hoặc đoạn văn. Nguồn dữ liệu của Zhu và cộng sự dùng [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [TAT-QA](https://github.com/NExTplusplus/TAT-QA)
 
 Chạy tại máy cá nhân cho FinQA, hoặc thay `finqa` bằng `tatqa` cho TAT-QA.
@@ -62,3 +62,24 @@ uv run vg-rag run baseline --dataset finqa --split test_100
 ```
 
 Báo cáo riêng từng tập theo đúng, sai, từ chối và giây/câu. Hai tập dùng chỉ số đúng số của dự án. Phép đo TAT-QA cho sẵn thang trả lời và mã ngữ cảnh, còn FinQA giới hạn kho tìm kiếm ở các trang được chọn. Khi so trước và sau fine-tune, giữ nguyên danh sách ID, chỉ mục, prompt và quy tắc chấm. Dành các tập này cho đánh giá cuối.
+
+## Đối chiếu corpus trước khi chạy so sánh
+
+Tại mỗi thư mục dataset của lượt baseline, mở `corpus.zip` và lấy `<dataset>_<split>.jsonl` ở gốc gói. So sánh `sample_id` với `question_ids` trong [manifest](../data/eval/fixed_sets/) và trace. Kiểm tra số dòng và số ID duy nhất để phát hiện bản ghi trùng. Ghép bằng khóa `(dataset, sample_id)` vì các bộ có thể dùng lại định danh. Loại lượt chạy thiếu câu hoặc còn lỗi thực thi khỏi bảng chính cho đến khi chạy bù.
+
+Có thể chạy kiểm toán tự động gói lưu trữ, manifest và trace bằng:
+
+```bash
+uv run python scripts/17_audit_benchmark.py --archive PATH --manifest PATH [--trace PATH]
+```
+
+**So sánh công bằng trên cùng corpus:** mọi lượt so sánh trực tiếp với baseline `721b1fa97a98` phải dùng đúng `corpus.zip`, chỉ mục Qdrant và tệp đánh giá của gói `721b1fa97a98`. Nếu dựng lại corpus FinQA mới có lọc câu chỉ chứa dấu câu, cần chạy lại cả baseline trên cùng bản dựng mới thay vì ghép chéo kết quả giữa hai corpus, và không quy kết mức tăng điểm chưa được kiểm chứng cho bộ lọc này (xem kết quả kiểm toán trong [nhật ký thực nghiệm](experiment_log.md)).
+
+| Dữ liệu | Tập | Số câu | Đơn vị bằng chứng | Phạm vi |
+|---|---|---:|---|---|
+| FinanceBench | numeric | 52 | Đoạn được lập chỉ mục | So sánh chung, gồm 15 dev và 37 test |
+| FinQA | test_100 | 100 | Dòng bảng hoặc câu văn | So sánh chung |
+| LOFin | numeric_50 | 50 | Trang PDF | So sánh chung |
+| TAT-QA | test_100 | 100 | Bảng hoặc đoạn văn | Baseline |
+
+Tổng 302 câu dùng để phân tích lỗi. Tập so sánh 202 câu là tập con của 302 câu. Các câu dev đã tham gia thiết kế phương pháp, vì vậy nên báo cáo riêng kết quả trên 37 câu test FinanceBench và ghi rõ mọi lần sử dụng nhãn khi phát triển. Không trộn thông tin đáp án hoặc ID bằng chứng chuẩn vào truy vấn của tác tử.

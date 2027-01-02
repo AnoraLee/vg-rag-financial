@@ -39,6 +39,11 @@ def load_source(dataset, offline):
     return json.loads(raw)
 
 
+def is_punctuation_only(text: str) -> bool:
+    """Return True if text contains no alphanumeric characters (empty, whitespace, or punctuation only)."""
+    return not any(ch.isalnum() for ch in text)
+
+
 def build_finqa(rows):
     rows = sorted(rows, key=lambda r: hashlib.sha256(r["id"].encode()).digest())
     lofin = json.loads(Path("data/eval/fixed_sets/lofin_numeric_50.json").read_text())
@@ -74,13 +79,14 @@ def build_finqa(rows):
         )
         prefix = f"{ticker} {year} annual report"
         evidence = {}
+        row_chunks = []
         table = row["table"]
         for i, cells in enumerate(table):
             cid = f"{page}:table_{i}"
             evidence[f"table_{i}"] = cid
             lines = [table[0], cells] if i else [cells]
             text = "\n".join(" | ".join(line) for line in lines)
-            chunks.append(
+            row_chunks.append(
                 DocumentChunk(
                     chunk_id=cid,
                     text=f"{prefix}\n{text}",
@@ -88,11 +94,20 @@ def build_finqa(rows):
                 )
             )
         for i, sentence in enumerate(row["pre_text"] + row["post_text"]):
-            if not sentence.strip():
+            if is_punctuation_only(sentence):
                 continue
             cid = f"{page}:text_{i}"
             evidence[f"text_{i}"] = cid
-            chunks.append(DocumentChunk(chunk_id=cid, text=f"{prefix}\n{sentence}", metadata=meta))
+            row_chunks.append(
+                DocumentChunk(chunk_id=cid, text=f"{prefix}\n{sentence}", metadata=meta)
+            )
+        missing_evidence = [key for key in qa["gold_inds"] if key not in evidence]
+        if missing_evidence:
+            raise ValueError(
+                f"FinQA sample {row['id']} has dangling gold evidence: "
+                f"{', '.join(missing_evidence)}"
+            )
+        chunks.extend(row_chunks)
         samples.append(
             EvalSample(
                 sample_id=row["id"],

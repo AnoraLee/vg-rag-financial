@@ -139,6 +139,9 @@ class AgentConfig(BaseModel):
     stop_at_phi: bool = False  # answer as soon as Phi = 1, and accept ANSWER only then
     strong_refusal: bool = False  # refuse at once when no document can hold a lookup slot
     call_budget: int | None = None  # cap on LLM calls after the slot call, judging included
+    adaptive_candidates: bool = False  # allocate N in [1, k] per step from remaining budget & progress
+    adaptive_base_candidates: int = 2  # desired k on step 1 or after progress (new page or Phi gain)
+    adaptive_stall_candidates: int = 3  # desired k after a step without progress
     # Page text one prompt may show. A SEARCH shares it equally among the pages it found,
     # an OPEN gives it all to one page. The single pass shows 9000 characters in its one
     # prompt; here 6000, because this prompt also carries the history and the action list
@@ -150,7 +153,12 @@ class AgentConfig(BaseModel):
     @property
     def guided(self) -> bool:
         """True when claims are checked while the agent works, not only at the end."""
-        return self.feedback or self.stop_at_phi or self.candidates > 1
+        return (
+            self.feedback
+            or self.stop_at_phi
+            or self.candidates > 1
+            or self.adaptive_candidates
+        )
 
 
 class Decision(BaseModel):
@@ -416,7 +424,15 @@ def feedback_block(episode: Episode) -> list[str]:
     return lines
 
 
-def build_step_prompt(question: str, episode: Episode, steps_left: int, config: AgentConfig) -> str:
+def build_step_prompt(
+    question: str,
+    episode: Episode,
+    steps_left: int,
+    config: AgentConfig,
+    *,
+    calls_left: int | None = None,
+    step_calls: int | None = None,
+) -> str:
     lines = [f"Question: {question}"]
     if episode.env.tau is not None:
         lines.append(
@@ -446,7 +462,15 @@ def build_step_prompt(question: str, episode: Episode, steps_left: int, config: 
         actions = GUIDED_HELP
     else:
         actions = LAST_STEP_HELP if steps_left <= 1 else ACTIONS_HELP
-    lines += ["", f"Steps left: {steps_left}", actions]
+    if config.adaptive_candidates and calls_left is not None and step_calls is not None:
+        lines += [
+            "",
+            f"Call budget left: {calls_left} (this step uses {step_calls})",
+            f"Steps left (at most): {steps_left}",
+            actions,
+        ]
+    else:
+        lines += ["", f"Steps left: {steps_left}", actions]
     return "\n".join(lines)
 
 
@@ -654,6 +678,27 @@ def judge_claim(candidate: Candidate, episode: Episode, judge: Judge) -> bool:
     return True
 
 
+def adaptive_step_width(
+    budget_left: int,
+    open_slots: int,
+    prev_progress: bool,
+    base_candidates: int = 2,
+    stall_candidates: int = 3,
+) -> tuple[int, int]:
+    """Choose (desired_k, actual_N) from observable agent state only.
+
+    Returns (desired_k, 0) when budget_left <= 0 so the loop stops before requesting a
+    generation. Otherwise desired_k is `base_candidates` on the first step or after a step
+    that discovered a new page or increased Phi, and `stall_candidates` otherwise;
+    actual_N = min(k, max(1, b - u)), clamped by budget_left so remaining calls are never exceeded.
+    """
+    desired_k = base_candidates if prev_progress else stall_candidates
+    if budget_left <= 0:
+        return desired_k, 0
+    width = min(budget_left, desired_k, max(1, budget_left - open_slots))
+    return desired_k, width
+
+
 def choose(candidates: list[Candidate], episode: Episode, judge: Judge) -> tuple[int, int]:
     """Which candidate to carry out: the highest Phi of the next state, the first on a tie.
 
@@ -848,6 +893,17 @@ class AgentPipeline:
         self.judge = judge
         # LLM calls one judgment costs: 0 for the rule checks, 1 for an LLM judge.
         self.judge_cost = int(getattr(judge, "cost", 0))
+        if self.config.adaptive_candidates:
+            if not self.config.stop_at_phi:
+                raise ValueError("adaptive_candidates requires VG-RAG (stop_at_phi=True)")
+            if self.judge is not verify_claim or self.judge_cost != 0:
+                raise ValueError(
+                    "adaptive_candidates is only supported with the deterministic rule verifier"
+                )
+            if self.config.call_budget is None or self.config.call_budget < 0:
+                raise ValueError("adaptive_candidates requires a non-negative call_budget")
+            if self.config.adaptive_base_candidates < 1 or self.config.adaptive_stall_candidates < 1:
+                raise ValueError("adaptive candidate counts must be >= 1")
 
     def rollout(
         self,
@@ -859,26 +915,67 @@ class AgentPipeline:
         """Run the action steps for one question whose slots are already known."""
         config = self.config
         episode = Episode(decomposition=decomposition, env=env)
-        if temperature is None and config.candidates > 1:
+        if not config.adaptive_candidates and temperature is None and config.candidates > 1:
             temperature = config.candidate_temperature  # identical candidates would be useless
         cost = self.judge_cost if config.guided else 0
         calls = 0
+        prev_progress = True
 
         for step in range(1, config.max_steps + 1):
-            width = max(1, config.candidates)
-            steps_left = config.max_steps - step + 1
-            if config.call_budget is not None:
-                # Start a step only if every candidate of it can be both written and judged.
-                left = config.call_budget - calls
-                width = min(width, left // (1 + cost))
+            remaining_step_cap = config.max_steps - step + 1
+            budget_before: int | None = None
+            open_slots = 0
+            desired_k = 0
+            policy_reason = "init"
+
+            if config.adaptive_candidates:
+                assert config.call_budget is not None
+                budget_before = config.call_budget - calls
+                if budget_before <= 0:
+                    break
+                open_slots = len(open_failures(episode.decomposition.slots, episode.verdicts))
+                policy_reason = "init" if step == 1 else ("progress" if prev_progress else "stall")
+                desired_k, width = adaptive_step_width(
+                    budget_left=budget_before,
+                    open_slots=open_slots,
+                    prev_progress=prev_progress,
+                    base_candidates=config.adaptive_base_candidates,
+                    stall_candidates=config.adaptive_stall_candidates,
+                )
                 if width < 1:
                     break
-                steps_left = min(steps_left, left // width)
-            prompt = build_step_prompt(question, episode, steps_left, config)
+                steps_left = 1 + min(remaining_step_cap - 1, budget_before - width)
+                step_temperature = (
+                    temperature
+                    if temperature is not None
+                    else (config.candidate_temperature if width > 1 else None)
+                )
+                prompt = build_step_prompt(
+                    question,
+                    episode,
+                    steps_left,
+                    config,
+                    calls_left=budget_before,
+                    step_calls=width,
+                )
+            else:
+                width = max(1, config.candidates)
+                steps_left = remaining_step_cap
+                if config.call_budget is not None:
+                    # Start a step only if every candidate of it can be both written and judged.
+                    left = config.call_budget - calls
+                    width = min(width, left // (1 + cost))
+                    if width < 1:
+                        break
+                    steps_left = min(steps_left, left // width)
+                step_temperature = temperature
+                prompt = build_step_prompt(question, episode, steps_left, config)
+
+            calls_before = calls
             payloads: list[dict[str, Any]] = []
             for _ in range(width):
                 reply = self.llm.generate_json(
-                    user_prompt=prompt, system_prompt=AGENT_SYSTEM, temperature=temperature
+                    user_prompt=prompt, system_prompt=AGENT_SYSTEM, temperature=step_temperature
                 )
                 calls += 1
                 payloads.append(reply if isinstance(reply, dict) else {})
@@ -886,10 +983,13 @@ class AgentPipeline:
             candidates = [prepare(payload, episode, config) for payload in payloads]
             chosen, asked = choose(candidates, episode, self.judge) if config.guided else (0, 0)
             calls += asked * cost
+            step_cost = calls - calls_before
             phi_before = episode.phi()
             pages_before = len(episode.pages)
             line, done = execute(candidates[chosen], episode, config, self.judge)
             phi_after = episode.phi()
+            new_pages = len(episode.pages) - pages_before
+            prev_progress = new_pages > 0 or (phi_after > phi_before + 1e-12)
 
             episode.history.append(f"{step}. {line}")
             logged = line
@@ -897,6 +997,13 @@ class AgentPipeline:
                 logged += f" | phi {phi_before:.2f} -> {phi_after:.2f}"
             if width > 1:
                 logged += f" | candidate {chosen + 1} of {width}"
+            if config.adaptive_candidates and budget_before is not None:
+                budget_after = budget_before - step_cost
+                logged += (
+                    f" | policy adaptive({policy_reason}) "
+                    f"b={budget_before}->{budget_after} u={open_slots} k={desired_k} N={width} "
+                    f"cost={step_cost} new_pages={new_pages}"
+                )
             raw = payloads[0] if width == 1 else {"chosen": chosen + 1, "candidates": payloads}
             episode.traces.append(
                 StepTrace(

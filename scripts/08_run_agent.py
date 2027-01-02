@@ -10,6 +10,7 @@ checks). Budget in LLM calls per question, with the defaults below:
 - react:     1 slot call + up to 18 steps of 1 candidate    = 19
 - voting:    1 slot call + 3 rollouts of up to 6 steps      = 19
 - vg_rag:    1 slot call + up to 6 steps of 3 candidates    = 19
+- vg_rag_adaptive: 1 slot call + up to 18 steps / 18 calls with adaptive 1-3 candidates = 19
 - self_eval: 1 slot call + 18 calls shared by candidates and the LLM's judgments = 19
 
 VG-RAG runs the checks after every PROPOSE and uses the result as feedback, to choose among
@@ -45,6 +46,7 @@ from vg_rag.agent import (
     retry_config,
     vg_rag_config,
 )
+from vg_rag.agent.guided import vg_rag_adaptive_config
 from vg_rag.config import load_config
 from vg_rag.eval import (
     format_summary_markdown,
@@ -68,7 +70,14 @@ DATASET_SETTINGS = {
     "lofin": {"number_locale": "en", "default_scope": "consolidated"},
 }
 FALLBACK_SETTINGS = {"number_locale": "vi", "default_scope": None}
-DEFAULT_STEPS = {"react": 18, "voting": 6, "vg_rag": 6, "self_eval": 6, "hirec": 17}
+DEFAULT_STEPS = {
+    "react": 18,
+    "voting": 6,
+    "vg_rag": 6,
+    "vg_rag_adaptive": 18,
+    "self_eval": 6,
+    "hirec": 17,
+}
 GUIDED = {"vg_rag": VerifierGuidedPipeline, "self_eval": SelfEvalSearchPipeline}
 
 
@@ -139,7 +148,16 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run one slot-based method of the proposal.")
     parser.add_argument(
         "--mode",
-        choices=["single_pass", "retry", "react", "voting", "vg_rag", "self_eval", "hirec"],
+        choices=[
+            "single_pass",
+            "retry",
+            "react",
+            "voting",
+            "vg_rag",
+            "vg_rag_adaptive",
+            "self_eval",
+            "hirec",
+        ],
         required=True,
     )
     parser.add_argument("--dataset", default="financebench")
@@ -157,7 +175,7 @@ def parse_args() -> argparse.Namespace:
         "--max-steps",
         type=int,
         default=None,
-        help="Action steps per rollout. Default: 18 for react, 6 for the other modes.",
+        help="Action steps per rollout. Default: 18 for react and vg_rag_adaptive, 6 for the other modes.",
     )
     parser.add_argument(
         "--no-final-check",
@@ -168,7 +186,7 @@ def parse_args() -> argparse.Namespace:
         "--call-budget",
         type=int,
         default=18,
-        help="retry only: LLM calls after the slot call (first pass 1, each retry 2).",
+        help="LLM calls after the slot call (retry, hirec, and vg_rag_adaptive).",
     )
     parser.add_argument("--rollouts", type=int, default=3, help="Rollouts (voting only).")
     parser.add_argument(
@@ -181,10 +199,22 @@ def parse_args() -> argparse.Namespace:
         "--candidates", type=int, default=3, help="Candidates per step (vg_rag and self_eval)."
     )
     parser.add_argument(
+        "--adaptive-base-candidates",
+        type=int,
+        default=2,
+        help="Desired candidates k on step 1 or after progress (vg_rag_adaptive only).",
+    )
+    parser.add_argument(
+        "--adaptive-stall-candidates",
+        type=int,
+        default=3,
+        help="Desired candidates k after a step without progress (vg_rag_adaptive only; 2 keeps k fixed).",
+    )
+    parser.add_argument(
         "--candidate-temperature",
         type=float,
         default=0.7,
-        help="Sampling temperature when there is more than one candidate (vg_rag and self_eval).",
+        help="Sampling temperature when there is more than one candidate (vg_rag, vg_rag_adaptive, self_eval).",
     )
     parser.add_argument("--no-feedback", action="store_true", help="Ablation: no reason feedback.")
     parser.add_argument("--no-page-tags", action="store_true", help="Ablation: no page labels.")
@@ -244,7 +274,7 @@ def main() -> None:
             "TAT-QA excerpts lack the company and reporting scope required by the slot verifier. "
             "Use the baseline preset for this corpus or supply sourced metadata before a checked run."
         )
-    max_steps = args.max_steps or DEFAULT_STEPS.get(args.mode, 0)
+    max_steps = args.max_steps if args.max_steps is not None else DEFAULT_STEPS.get(args.mode, 0)
     label = args.mode
     if args.mode == "single_pass":
         label = "single_pass_unchecked" if args.no_final_check else "single_pass_checked"
@@ -254,6 +284,11 @@ def main() -> None:
         size = f"up to {retry_config(args.call_budget).max_passes} passes"
     elif args.mode == "hirec":
         size = f"up to {min(max_steps, max(1, args.call_budget - 1))} curation rounds"
+    elif args.mode == "vg_rag_adaptive":
+        size = (
+            f"adaptive call_budget={args.call_budget}, max_steps={max_steps}, "
+            f"k={args.adaptive_base_candidates}/{args.adaptive_stall_candidates}"
+        )
     else:
         size = f"max_steps={max_steps}"
     run_name, run_metadata = describe_run(
@@ -300,6 +335,21 @@ def main() -> None:
                     max_iterations=max_steps,
                     call_budget=args.call_budget,
                     final_check=not args.no_final_check,
+                ),
+            )
+        elif args.mode == "vg_rag_adaptive":
+            pipeline = VerifierGuidedPipeline(
+                llm=llm,
+                environment_factory=environment_factory,
+                config=vg_rag_adaptive_config(
+                    max_steps=max_steps,
+                    call_budget=args.call_budget,
+                    base_candidates=args.adaptive_base_candidates,
+                    stall_candidates=args.adaptive_stall_candidates,
+                    candidate_temperature=args.candidate_temperature,
+                    feedback=not args.no_feedback,
+                    tag_pages=not args.no_page_tags,
+                    strong_refusal=not args.no_strong_refusal,
                 ),
             )
         elif args.mode in GUIDED:  # one setting for both, so that only the judge differs
