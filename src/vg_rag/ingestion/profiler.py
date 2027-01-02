@@ -1,8 +1,7 @@
-"""Gold-layer data quality profiler and deterministic stratified eval splitter."""
+"""Gold-layer data quality profiler."""
 
 from __future__ import annotations
 
-import random
 import statistics
 from typing import Any
 
@@ -95,40 +94,3 @@ def format_profile_markdown(profile: dict[str, Any]) -> str:
         lines.append(f"| `{field}` | {rate * 100:.1f}% |")
     lines.append("")
     return "\n".join(lines)
-
-
-def split_eval_samples(
-    samples: list[EvalSample],
-    dev_ratio: float = 0.3,
-    seed: int = 42,
-) -> tuple[list[EvalSample], list[EvalSample]]:
-    """Deterministic stratified dev/test split grouped by question_type or company."""
-    if not samples:
-        return [], []
-    ratio = max(0.0, min(1.0, dev_ratio))
-    rng = random.Random(seed)
-
-    strata: dict[str, list[EvalSample]] = {}
-    for s in samples:
-        qtype = s.metadata.get("question_type") if isinstance(s.metadata, dict) else None
-        key = str(qtype or s.company or "default")
-        strata.setdefault(key, []).append(s)
-
-    dev: list[EvalSample] = []
-    test: list[EvalSample] = []
-    for key in sorted(strata.keys()):
-        group = list(strata[key])
-        rng.shuffle(group)
-        if len(group) == 1:
-            target = dev if ratio == 1 else test
-            target.extend(group)
-            continue
-        n_dev = int(round(len(group) * ratio))
-        if ratio > 0 and n_dev == 0:
-            n_dev = 1
-        if ratio < 1 and n_dev >= len(group):
-            n_dev = len(group) - 1
-        dev.extend(group[:n_dev])
-        test.extend(group[n_dev:])
-
-    return dev, test

@@ -16,14 +16,13 @@ from vg_rag.ingestion import (
     html_tables_to_markdown,
     profile_dataset,
     reconstruct_vietfintab_table,
-    split_eval_samples,
     stage_financebench_from_raw,
     stage_ocr_annual_financials_from_raw,
     stage_vietfintab_from_raw,
     validate_document,
 )
 from vg_rag.ingestion.crawler import _write_manifest
-from vg_rag.schemas import EvalSample, StagedDocument
+from vg_rag.schemas import StagedDocument
 
 
 def test_manifest_accepts_downloaded_and_cached_paths(tmp_path, monkeypatch) -> None:
@@ -147,7 +146,7 @@ def test_validate_and_deduplicate_documents() -> None:
     assert unique[0].doc_id == "d1"
 
 
-def test_stage_all_three_datasets_and_profile_and_split(tmp_path: Path) -> None:
+def test_stage_all_three_datasets_and_profile(tmp_path: Path) -> None:
     # 1. FinanceBench Bronze fixture (1 valid, 1 duplicate, 1 too short)
     fb_dir = tmp_path / "financebench"
     fb_dir.mkdir(parents=True)
@@ -231,29 +230,13 @@ def test_stage_all_three_datasets_and_profile_and_split(tmp_path: Path) -> None:
     assert ocr_docs[0].year == 2023
     assert "| Tổng tài sản | 1.839.613.000 |" in ocr_docs[0].text
 
-    # 4. Profiler & deterministic stratified split
+    # 4. Profiler
     chunks = chunk_financial_text(fb_docs[0].text, fb_docs[0].doc_id)
     profile = profile_dataset("financebench", 3, fb_docs, chunks, fb_samples, fb_quar, fb_dups)
     md = format_profile_markdown(profile)
     assert "Data Quality & Profiling Report" in md
     assert profile["duplicates_removed"] == 1
 
-    many_samples = [
-        EvalSample(
-            sample_id=f"s{i}",
-            dataset="financebench",
-            question=f"Q{i}",
-            gold_answer=str(i),
-            gold_numeric=float(i),
-            metadata={"question_type": "numeric" if i % 2 == 0 else "text"},
-        )
-        for i in range(10)
-    ]
-    dev1, test1 = split_eval_samples(many_samples, dev_ratio=0.3, seed=42)
-    dev2, test2 = split_eval_samples(many_samples, dev_ratio=0.3, seed=42)
-    assert [s.sample_id for s in dev1] == [s.sample_id for s in dev2]
-    assert [s.sample_id for s in test1] == [s.sample_id for s in test2]
-    assert len(dev1) + len(test1) == 10
     # Deduplicated FinanceBench sample should point to the canonical kept doc_id
     assert fb_samples[1].metadata["doc_id"] == fb_docs[0].doc_id
 

@@ -3,9 +3,9 @@
     # LOFin: the first 50 questions of the fixed order (needs the question files in data/raw/lofin/hf)
     python scripts/12_make_fixed_set.py lofin --size 50
 
-    # FinanceBench: every numeric question of dev and test in one file
+    # FinanceBench: every numeric question in one file
     python scripts/12_make_fixed_set.py merge --name financebench_numeric \
-        --inputs data/eval/financebench_dev.jsonl data/eval/financebench_test.jsonl
+        --inputs data/eval/financebench_eval.jsonl
 
     # Before reporting: does a saved run cover exactly the fixed set?
     python scripts/12_make_fixed_set.py check --manifest data/eval/fixed_sets/lofin_numeric_50.json \

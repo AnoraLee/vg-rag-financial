@@ -8,7 +8,7 @@ flowchart LR
     RAW -- "01_clean_and_prepare_data.py" --> STG["data/staged/<dataset>_docs.jsonl"]
     RAW -- "Không đạt kiểm tra" --> QUA["data/staged/quarantine/"]
     STG -- "Tách đoạn giữ bảng + khử trùng" --> PROC["data/processed/<dataset>_chunks.jsonl"]
-    STG -- "Chia tập cố định (seed=42)" --> EVAL["data/eval/*_{eval,dev,test}.jsonl"]
+    STG --> EVAL["data/eval/*_{eval,numeric}.jsonl"]
     PROC --> REP["data/eval/reports/*_data_profile.md"]
 ```
 
@@ -35,11 +35,10 @@ Không có token vẫn tải được các bộ công khai, nhưng dễ gặp gi
 - Truy nguyên bản gốc: `data/raw/<dataset>/manifest.json` lưu mã commit (`revision`) trên HuggingFace, thời điểm tải, tham số lọc, kích thước và mã băm SHA-256 của từng file.
 - Cách ly bản ghi lỗi: tài liệu thiếu `doc_id`, quá ngắn sau khi bỏ khoảng trắng, hoặc có tỷ lệ ký tự lỗi cao được tách sang `data/staged/quarantine/<dataset>_rejected.jsonl`.
 - Khử trùng lặp: tính SHA-256 trên văn bản đã chuẩn hóa theo khóa `(dataset, company, year, content_sha256)`.
-- Chia tập cố định: các mẫu đánh giá được chia phân tầng theo `question_type` (hoặc `company`) thành `dev` (30%) và `test` (70%) với `seed=42`.
 
 ## Tập câu hỏi dùng để báo cáo
 
-- **FinanceBench numeric** ghép 15 câu số dev và 37 câu số test bằng `scripts/12_make_fixed_set.py merge`. Danh sách ID chuẩn nằm ở `data/eval/fixed_sets/financebench_numeric.json`. Dùng dev riêng khi điều chỉnh prompt để giữ test cho đánh giá cuối.
+- **FinanceBench numeric** gồm toàn bộ 52 câu số của FinanceBench (trích từ `data/eval/financebench_eval.jsonl`, sắp theo danh sách ID chuẩn ở `data/eval/fixed_sets/financebench_numeric.json`).
 - **LOFin numeric_50** dùng `scripts/lofin_prepare.sh` để chọn câu theo manifest đã lưu, lấy các PDF liên quan và tạo một đoạn cho mỗi trang. Các câu có nguồn FinanceBench được loại khi chọn tập. Chỉ mục dùng collection trong `configs/base_lofin.yaml`. Notebook kiểm tra danh sách PDF thiếu hoặc không đọc được trước khi lập chỉ mục.
 - **VietFinTab và OCR Annual Financials** cung cấp bảng và văn bản tiếng Việt để thử nhập liệu và truy hồi. Hai nguồn này chưa có tập hỏi đáp đi kèm trong kho mã.
 

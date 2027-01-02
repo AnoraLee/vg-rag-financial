@@ -192,7 +192,7 @@ def _cmd_run(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> 
         return 0
 
     dataset = args.dataset or settings.get("default_dataset", "financebench")
-    split = args.split or settings.get("default_split", "dev")
+    split = args.split or settings.get("default_split", "numeric")
     llm_key = args.llm or settings.get("default_llm", "ollama")
     llm_cfg = resolve_llm_config(llm_key, settings)
     eval_file = resolve_eval_file(dataset, split, args.eval_file)
@@ -280,7 +280,7 @@ def _cmd_run(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> 
 
 def _cmd_compare(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> int:
     dataset = args.dataset or settings.get("default_dataset", "financebench")
-    split = args.split or settings.get("default_split", "dev")
+    split = args.split or settings.get("default_split", "numeric")
     eval_file = resolve_eval_file(dataset, split, args.eval_file)
     inferred_split = infer_split_from_eval_path(eval_file, dataset)
     ds_slug = sanitize_slug(dataset, allow_underscore=True)
@@ -335,7 +335,7 @@ def _cmd_compare(args: argparse.Namespace, settings: dict[str, Any], root: Path)
 
 def _cmd_trace(args: argparse.Namespace, settings: dict[str, Any], root: Path) -> int:
     dataset = args.dataset or settings.get("default_dataset", "financebench")
-    split = args.split or settings.get("default_split", "dev")
+    split = args.split or settings.get("default_split", "numeric")
     eval_file = resolve_eval_file(dataset, split, args.eval_file)
     inferred_split = infer_split_from_eval_path(eval_file, dataset)
     llm_cfg = resolve_llm_config(settings.get("default_llm", "ollama"), settings)
@@ -389,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--max-tables", type=int, default=200)
     p_prep.add_argument("--max-files", type=int, default=30)
     p_prep.add_argument("--limit", type=int, default=None)
-    p_prep.add_argument("--skip-crawl", action="store_true", help="Only run clean & split on existing raw data.")
+    p_prep.add_argument("--skip-crawl", action="store_true", help="Only run clean & prepare on existing raw data.")
     p_prep.add_argument("--force", action="store_true")
 
     p_idx = sub.add_parser("index", help="Build Qdrant Local hybrid index.")
@@ -408,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--all", action="store_true", help="Run the full default_suite in pyproject.toml.")
     p_run.add_argument("--list", action="store_true", help="List available presets in pyproject.toml.")
     p_run.add_argument("--dataset", default=None)
-    p_run.add_argument("--split", default=None, help="Split name (e.g. dev, test, numeric, numeric_50).")
+    p_run.add_argument("--split", default=None, help="Split name (e.g. numeric, eval, numeric_50, test_100).")
     p_run.add_argument("--eval-file", default=None)
     p_run.add_argument("--llm", default=None, help="Alias (ollama) or YAML path.")
     p_run.add_argument("--model", default=None, help="Override open-source Ollama model tag (e.g. qwen3:14b, gemma3:4b, llama3.2:3b).")
@@ -422,7 +422,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp = sub.add_parser("compare", help="Compare saved runs (Cov/Acc/SelAcc or --legacy R1-R5 table).")
     p_cmp.add_argument("--runs", nargs="*", help="Explicit JSONL paths (auto-detected by dataset/split/model if omitted).")
     p_cmp.add_argument("--dataset", default=None)
-    p_cmp.add_argument("--split", default=None, help="Split name (e.g. dev, test, numeric, numeric_50).")
+    p_cmp.add_argument("--split", default=None, help="Split name (e.g. numeric, eval, numeric_50, test_100).")
     p_cmp.add_argument("--model", default=None, help="Filter auto-detected canonical runs by model tag.")
     p_cmp.add_argument("--tag", default=None, help="Filter auto-detected canonical runs by variant tag.")
     p_cmp.add_argument("--prefix", default=None, help="Legacy prefix filter (<prefix>_*.jsonl).")
@@ -434,7 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr = sub.add_parser("trace", help="Inspect per-question or per-step traces of a saved run.")
     p_tr.add_argument("run", help="Preset name (e.g. vg_rag), canonical run name, or JSONL path.")
     p_tr.add_argument("--dataset", default=None)
-    p_tr.add_argument("--split", default=None, help="Split name (e.g. dev, test, numeric, numeric_50).")
+    p_tr.add_argument("--split", default=None, help="Split name (e.g. numeric, eval, numeric_50, test_100).")
     p_tr.add_argument("--model", default=None, help="Model tag when resolving a preset name.")
     p_tr.add_argument("--eval-file", default=None)
     p_tr.add_argument("--only", default="", help="Filter outcomes, e.g. W,R.")

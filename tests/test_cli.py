@@ -39,8 +39,8 @@ def test_resolve_llm_and_eval_file() -> None:
     settings = load_cli_settings()
     assert resolve_llm_config("ollama", settings) == "configs/llm_ollama.yaml"
     assert resolve_llm_config("configs/custom.yaml", settings) == "configs/custom.yaml"
-    assert resolve_eval_file("financebench", "dev") == "data/eval/financebench_dev.jsonl"
-    assert resolve_eval_file("financebench", "test", "x.jsonl") == "x.jsonl"
+    assert resolve_eval_file("financebench", "numeric") == "data/eval/financebench_numeric.jsonl"
+    assert resolve_eval_file("financebench", "eval", "x.jsonl") == "x.jsonl"
 
 
 def test_build_preset_command_includes_preset_and_cli_flags() -> None:
@@ -51,9 +51,9 @@ def test_build_preset_command_includes_preset_and_cli_flags() -> None:
         settings=settings,
         repo_root=root,
         dataset="financebench",
-        eval_file="data/eval/financebench_dev.jsonl",
+        eval_file="data/eval/financebench_numeric.jsonl",
         llm_config="configs/llm_ollama.yaml",
-        run_name="dev_vg_rag",
+        run_name="numeric_vg_rag",
         limit=5,
         extra_args=["--no-feedback"],
     )
@@ -72,9 +72,9 @@ def test_unknown_preset_raises_key_error() -> None:
             settings=settings,
             repo_root=root,
             dataset="financebench",
-            eval_file="data/eval/financebench_dev.jsonl",
+            eval_file="data/eval/financebench_numeric.jsonl",
             llm_config="configs/llm_ollama.yaml",
-            run_name="dev_bad",
+            run_name="numeric_bad",
         )
 
 
@@ -131,11 +131,11 @@ def test_cli_compare_and_trace_resolve_canonical_runs(
 ) -> None:
     runs_dir = tmp_path / "outputs" / "runs"
     runs_dir.mkdir(parents=True)
-    run_file = runs_dir / "financebench__dev__baseline__qwen3-14b.jsonl"
+    run_file = runs_dir / "financebench__numeric__baseline__qwen3-14b.jsonl"
     run_file.write_text("", encoding="utf-8")
     variant = run_file.with_stem(run_file.stem + "__loose")
     variant.touch()
-    other_model = runs_dir / "financebench__dev__baseline__qwen3-4b.jsonl"
+    other_model = runs_dir / "financebench__numeric__baseline__qwen3-4b.jsonl"
     other_model.touch()
 
     captured: list[list[str]] = []
@@ -144,7 +144,7 @@ def test_cli_compare_and_trace_resolve_canonical_runs(
         "vg_rag.cli.load_cli_settings",
         lambda repo_root=None: {
             "default_dataset": "financebench",
-            "default_split": "dev",
+            "default_split": "numeric",
             "default_llm": "ollama",
             "llm_configs": {"ollama": "configs/llm_ollama.yaml"},
         },
@@ -152,15 +152,15 @@ def test_cli_compare_and_trace_resolve_canonical_runs(
     monkeypatch.setattr("vg_rag.cli._resolve_model_name", lambda *a, **kw: "qwen3:14b")
     monkeypatch.setattr("vg_rag.cli._exec", lambda cmd, *a, **kw: captured.append(cmd) or 0)
 
-    assert main(["compare", "--split", "dev"]) == 0
+    assert main(["compare", "--split", "numeric"]) == 0
     cmp_cmd = captured[-1]
     assert str(run_file.relative_to(tmp_path)) in cmp_cmd
     assert str(variant.relative_to(tmp_path)) not in cmp_cmd
     assert str(other_model.relative_to(tmp_path)) not in cmp_cmd
 
-    assert main(["trace", "baseline", "--split", "dev", "--only", "W"]) == 0
+    assert main(["trace", "baseline", "--split", "numeric", "--only", "W"]) == 0
     tr_cmd = captured[-1]
     assert tr_cmd[tr_cmd.index("--run") + 1] == str(run_file.relative_to(tmp_path))
     run_file.unlink()
-    assert main(["compare", "--split", "dev"]) == 1
+    assert main(["compare", "--split", "numeric"]) == 1
 

@@ -4,7 +4,7 @@ VG-RAG trả lời câu hỏi số bằng cách tìm đoạn báo cáo chứa t�
 
 ## Chạy trên Colab
 
-Để lấy baseline Qwen3-14B cho báo cáo, tải [notebook chạy cả bốn benchmark](notebooks/baseline_all_datasets.ipynb) lên Colab, chọn GPU và chạy tất cả các ô. Google Drive lưu trace của 302 câu và bảng `baseline__qwen3-14b__benchmarks.csv`. Bảng tách FinanceBench dev và test. Nếu một tập lỗi, notebook tiếp tục các tập còn lại và báo tên tập cần chạy tiếp.
+Để lấy baseline Qwen3-14B cho báo cáo, tải [notebook chạy cả bốn benchmark](notebooks/baseline_all_datasets.ipynb) lên Colab, chọn GPU và chạy tất cả các ô. Google Drive lưu trace của 302 câu và bảng `baseline__qwen3-14b__benchmarks.csv`. Bảng chấm gộp trọn bộ 52 câu số FinanceBench cùng ba bộ còn lại. Nếu một tập lỗi, notebook tiếp tục các tập còn lại và báo tên tập cần chạy tiếp.
 
 Trong cùng notebook chạy cả bốn benchmark, chọn `METHOD = "hirec"` cho lượt HiREC 202 câu (FinanceBench 52, FinQA 100, LOFin 50). TAT-QA thiếu metadata cho kiểm chứng slot. Lượt HiREC ghi CSV riêng.
 
@@ -18,7 +18,7 @@ Google Drive lưu chỉ mục cùng dữ liệu đã chuẩn bị và kết qu�
 
 ### Fine-tune Qwen3-14B
 
-Mở [notebook QLoRA](notebooks/finetune_qwen3_14b_qlora.ipynb) trong một phiên GPU riêng, ưu tiên A100 40 GB. Đặt tệp huấn luyện ở `MyDrive/vg_rag_training/train.jsonl`, mỗi dòng có hai chuỗi `prompt` và `completion`. Chọn dữ liệu huấn luyện riêng với các tập dùng báo cáo. Notebook tách khoảng 10% prompt để tính validation loss và báo lỗi nếu prompt trùng trong tệp đầu vào.
+Mở [notebook QLoRA](notebooks/finetune_qwen3_14b_qlora.ipynb) trong một phiên GPU riêng, ưu tiên A100 40 GB. Đặt tệp huấn luyện ở `MyDrive/vg_rag_training/train.jsonl`, mỗi dòng có hai chuỗi `prompt` và `completion`. Chọn dữ liệu huấn luyện riêng với các tập dùng báo cáo. Notebook huấn luyện trên toàn bộ prompt trong tệp đầu vào và báo lỗi nếu prompt trùng.
 
 Mặc định huấn luyện adapter trên `Qwen/Qwen3-14B` ở NF4, rank 16, alpha 32, dropout 0,05 và learning rate 0,0001. Một epoch dùng batch 1, tích lũy gradient 8 bước và tối đa 1.024 token cho cả prompt lẫn đáp án. Chỉ token của đáp án và token kết thúc được tính loss. Drive lưu checkpoint mỗi 10 bước optimizer và adapter cuối. Đổi `RUN_LABEL` để chạy độc lập với cùng dữ liệu và tham số.
 
@@ -34,10 +34,10 @@ ollama pull qwen3:14b
 uv run vg-rag prepare --dataset financebench
 uv run vg-rag index --dataset financebench --device cpu
 uv run vg-rag check-llm
-uv run vg-rag run baseline --split dev
-uv run vg-rag run vg_rag_t9_n2 single_pass_slots react --split dev
-uv run vg-rag compare --split dev
-uv run vg-rag trace vg_rag_t9_n2 --split dev --only W,R
+uv run vg-rag run baseline --split numeric
+uv run vg-rag run vg_rag_t9_n2 single_pass_slots react --split numeric
+uv run vg-rag compare --split numeric
+uv run vg-rag trace vg_rag_t9_n2 --split numeric --only W,R
 ```
 
 ## Đọc dự án

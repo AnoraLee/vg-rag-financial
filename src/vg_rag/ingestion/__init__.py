@@ -30,7 +30,7 @@ from .loaders import (
     save_chunks_jsonl,
     save_eval_samples_jsonl,
 )
-from .profiler import format_profile_markdown, profile_dataset, split_eval_samples
+from .profiler import format_profile_markdown, profile_dataset
 
 __all__ = [
     "FINANCEBENCH_REPO",
@@ -56,7 +56,6 @@ __all__ = [
     "save_eval_samples_jsonl",
     "save_quarantine_jsonl",
     "save_staged_docs_jsonl",
-    "split_eval_samples",
     "stage_financebench_from_raw",
     "stage_ocr_annual_financials_from_raw",
     "stage_vietfintab_from_raw",

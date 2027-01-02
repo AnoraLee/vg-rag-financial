@@ -43,7 +43,7 @@ dev = [
 
 [tool.vg_rag]
 default_dataset = "financebench"
-default_split = "dev"
+default_split = "numeric"
 default_llm = "ollama"
 default_suite = [
     "vg_rag_t9_n2",

@@ -7,8 +7,8 @@ proposed, P- claim that failed one, P claim only recorded (not checked at that s
 A answer, X the agent's own refusal, T one turn of a pass-based baseline, ? a step that was
 not a valid action.
 
-  uv run python scripts/11_show_traces.py --eval-file data/eval/financebench_dev.jsonl \
-      --run outputs/runs/dev_vg_rag.jsonl
+  uv run python scripts/11_show_traces.py --eval-file data/eval/financebench_numeric.jsonl \
+      --run outputs/runs/financebench__numeric__vg_rag__qwen3-14b.jsonl
   ... --only W,R            only the questions that ended wrong or refused
   ... --question <id>       every step of one question instead
   ... --question <id> --raw 500   also the first 500 characters the model wrote at each step

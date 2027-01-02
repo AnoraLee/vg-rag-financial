@@ -16,7 +16,7 @@ import yaml
 
 from vg_rag.naming import build_run_name, infer_split_from_eval_path
 
-SPLITS = {"financebench": ("numeric", "dev", "test"), "lofin": ("numeric_50",), "finqa": ("test_100",), "tatqa": ("test_100",)}
+SPLITS = {"financebench": ("numeric",), "lofin": ("numeric_50",), "finqa": ("test_100",), "tatqa": ("test_100",)}
 
 
 def run(*args, **kwargs):
@@ -33,8 +33,7 @@ def _build_index(dataset, py, bundle, chunks, config):
             "--name",
             "financebench_numeric",
             "--inputs",
-            "data/eval/financebench_dev.jsonl",
-            "data/eval/financebench_test.jsonl",
+            "data/eval/financebench_eval.jsonl",
         )
     elif dataset == "lofin":
         run("uv", "pip", "install", "--python", py, "pymupdf", "gdown")

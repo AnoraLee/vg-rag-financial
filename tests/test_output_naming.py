@@ -31,7 +31,7 @@ def test_sanitize_slug_rules() -> None:
 
 
 def test_infer_split_from_eval_path() -> None:
-    assert infer_split_from_eval_path("data/eval/financebench_dev.jsonl", "financebench") == "dev"
+    assert infer_split_from_eval_path("data/eval/financebench_numeric.jsonl", "financebench") == "numeric"
     assert infer_split_from_eval_path("data/eval/lofin_numeric_50.jsonl", "lofin") == "numeric_50"
     assert infer_split_from_eval_path("data/eval/custom_set.jsonl", "financebench") == "custom_set"
 
@@ -62,8 +62,8 @@ def test_build_and_parse_run_name() -> None:
 
 def test_build_comparison_report_name() -> None:
     assert (
-        build_comparison_report_name("financebench", "dev", "qwen3:14b")
-        == "comparison__financebench__dev__qwen3-14b.md"
+        build_comparison_report_name("financebench", "eval", "qwen3:14b")
+        == "comparison__financebench__eval__qwen3-14b.md"
     )
     assert (
         build_comparison_report_name("financebench", "numeric", "qwen3:14b", tag="pilot")
@@ -73,20 +73,20 @@ def test_build_comparison_report_name() -> None:
 
 def test_format_display_labels() -> None:
     same_ctx = [
-        "financebench__dev__baseline__qwen3-14b",
-        "financebench__dev__vg_rag__qwen3-14b",
-        "financebench__dev__vg_rag__qwen3-14b__loose",
+        "financebench__numeric__baseline__qwen3-14b",
+        "financebench__numeric__vg_rag__qwen3-14b",
+        "financebench__numeric__vg_rag__qwen3-14b__loose",
     ]
     assert format_display_labels(same_ctx) == ["baseline", "vg_rag", "vg_rag__loose"]
 
     diff_ctx = [
-        "financebench__dev__baseline__qwen3-14b",
-        "financebench__dev__baseline__qwen3-4b",
+        "financebench__numeric__baseline__qwen3-14b",
+        "financebench__numeric__baseline__qwen3-4b",
     ]
     assert format_display_labels(diff_ctx) == diff_ctx
 
-    legacy = ["dev_baseline", "dev_vg_rag"]
-    assert format_display_labels(legacy, strip_prefix="dev_") == ["baseline", "vg_rag"]
+    legacy = ["numeric_baseline", "numeric_vg_rag"]
+    assert format_display_labels(legacy, strip_prefix="numeric_") == ["baseline", "vg_rag"]
 
 
 class _StaticPipe:
@@ -116,7 +116,7 @@ def test_run_evaluation_writes_metadata_selective_and_clean_markdown(tmp_path: P
         )
     ]
 
-    base_name = build_run_name("financebench", "dev", "baseline", "qwen3:14b")
+    base_name = build_run_name("financebench", "numeric", "baseline", "qwen3:14b")
     run_evaluation(
         pipeline=_StaticPipe("baseline", verified=False),
         samples=samples,
@@ -126,7 +126,7 @@ def test_run_evaluation_writes_metadata_selective_and_clean_markdown(tmp_path: P
         resume=False,
         run_metadata={
             "dataset": "financebench",
-            "split": "dev",
+            "split": "numeric",
             "method": "baseline",
             "model": "qwen3:14b",
             "tag": None,
@@ -148,7 +148,7 @@ def test_run_evaluation_writes_metadata_selective_and_clean_markdown(tmp_path: P
     assert "| Coverage (Cov) | 100.0% |" in base_md
     assert "Initial Rule Violation Counts" not in base_md
 
-    vg_name = build_run_name("financebench", "dev", "vg_rag", "qwen3:14b")
+    vg_name = build_run_name("financebench", "numeric", "vg_rag", "qwen3:14b")
     run_evaluation(
         pipeline=_StaticPipe("vg_rag", verified=True),
         samples=samples,

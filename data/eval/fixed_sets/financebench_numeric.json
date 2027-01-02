@@ -4,8 +4,7 @@
   "size": 52,
   "source": {
     "eval_files": {
-      "financebench_dev.jsonl": 45,
-      "financebench_test.jsonl": 105
+      "financebench_eval.jsonl": 150
     }
   },
   "rule": {

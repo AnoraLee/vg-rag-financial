@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Run every configuration on the dev split, one after the other.
+# Run every configuration on the full numeric/eval question set, one after the other.
 #
-#   bash scripts/run_dev_all.sh                 # all of them, the most important first
-#   bash scripts/run_dev_all.sh vg_rag react    # only these
-#   VG_QUOTE_MATCH=loose TAG=loose bash scripts/run_dev_all.sh vg_rag   # a variant, kept apart
+#   bash scripts/run_all.sh                     # all of them, the most important first
+#   bash scripts/run_all.sh vg_rag react        # only these
+#   VG_QUOTE_MATCH=loose TAG=loose bash scripts/run_all.sh vg_rag   # a variant, kept apart
 #   DATASET=lofin EVAL_FILE=data/eval/lofin_numeric_50.jsonl BASE_CONFIG=configs/base_lofin.yaml \
-#     PREFIX=lofin50 bash scripts/run_dev_all.sh vg_rag react   # another question set and index
+#     PREFIX=lofin50 bash scripts/run_all.sh vg_rag react   # another question set and index
 #
-# The dev split is used so that the test split stays untouched while the code still changes.
 # Each run writes canonical production artifacts:
 #   outputs/runs/<dataset>__<split>__<method>__<model>[__<tag>].jsonl
 #   outputs/reports/<dataset>__<split>__<method>__<model>[__<tag>].json
@@ -23,12 +22,12 @@
 # outlives the machine (for example one on a mounted Google Drive), each run's results,
 # report and log are copied there every two minutes and when the run ends, and a run found
 # in SAVE_DIR but not on this machine is copied back before it starts and then continues:
-#   SAVE_DIR=/content/drive/MyDrive/vg_rag_runs bash scripts/run_dev_all.sh vg_rag react
+#   SAVE_DIR=/content/drive/MyDrive/vg_rag_runs bash scripts/run_all.sh vg_rag react
 # After a code change, delete the run's file in SAVE_DIR/runs as well.
 set -u
 
 DATASET=${DATASET:-financebench}
-EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_dev.jsonl}
+EVAL_FILE=${EVAL_FILE:-data/eval/${DATASET}_numeric.jsonl}
 LLM_CONFIG=${LLM_CONFIG:-configs/llm_ollama.yaml}
 base_args=()
 if [ -n "${BASE_CONFIG:-}" ]; then base_args=(--base-config "$BASE_CONFIG"); fi
@@ -93,7 +92,7 @@ ORDER=(vg_rag_t9_n2 single_pass_slots react retry_on_reject self_eval voting hir
 
 if [ "$#" -gt 0 ]; then NAMES=("$@"); else NAMES=("${ORDER[@]}"); fi
 if [ ! -f "$EVAL_FILE" ]; then
-  echo "no dev file at $EVAL_FILE: run scripts/01_clean_and_prepare_data.py first"
+  echo "no eval file at $EVAL_FILE: run scripts/01_clean_and_prepare_data.py first"
   exit 1
 fi
 

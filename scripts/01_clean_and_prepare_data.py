@@ -1,4 +1,4 @@
-"""Silver + Gold Layer: clean, validate, deduplicate, chunk, split, and profile local raw data."""
+"""Silver + Gold Layer: clean, validate, deduplicate, chunk, and profile local raw data."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from vg_rag.config import load_config
+from vg_rag.eval.fixed_set import is_numeric_sample
 from vg_rag.ingestion import (
     chunk_financial_text,
     format_profile_markdown,
@@ -15,7 +16,6 @@ from vg_rag.ingestion import (
     save_eval_samples_jsonl,
     save_quarantine_jsonl,
     save_staged_docs_jsonl,
-    split_eval_samples,
     stage_financebench_from_raw,
     stage_ocr_annual_financials_from_raw,
     stage_vietfintab_from_raw,
@@ -31,7 +31,7 @@ STAGERS = {
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Clean, validate, deduplicate, chunk, split, and profile Bronze raw datasets."
+        description="Clean, validate, deduplicate, chunk, and profile Bronze raw datasets."
     )
     parser.add_argument(
         "--dataset",
@@ -41,8 +41,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--limit", type=int, default=None, help="Optional max raw records per dataset.")
     parser.add_argument("--max-chars", type=int, default=3600, help="Max chunk size in characters.")
-    parser.add_argument("--dev-ratio", type=float, default=0.3, help="Stratified dev split ratio.")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed for deterministic split.")
     parser.add_argument("--base-config", default="configs/base.yaml")
     return parser.parse_args()
 
@@ -55,8 +53,6 @@ def _process_one(
     eval_dir: Path,
     limit: int | None,
     max_chars: int,
-    dev_ratio: float,
-    seed: int,
 ) -> None:
     print(f"[01] Bronze -> Silver for '{name}' (reading {raw_dir / name})...")
     staged_docs, samples, quarantined, dup_count = STAGERS[name](raw_dir=raw_dir, limit=limit)
@@ -99,7 +95,7 @@ def _process_one(
     save_chunks_jsonl(chunks, chunks_path)
     print(f"     Gold chunks: {len(chunks)} -> {chunks_path}")
 
-    # Link gold evidence IDs and produce deterministic stratified dev/test splits
+    # Link gold evidence IDs and save the full eval set plus all numeric questions
     for sample in samples:
         doc_id = str(sample.metadata.get("doc_id") or "")
         if doc_id in chunk_ids_by_doc:
@@ -107,15 +103,17 @@ def _process_one(
 
     if samples:
         eval_path = eval_dir / f"{name}_eval.jsonl"
-        dev_path = eval_dir / f"{name}_dev.jsonl"
-        test_path = eval_dir / f"{name}_test.jsonl"
-        dev_samples, test_samples = split_eval_samples(samples, dev_ratio=dev_ratio, seed=seed)
         save_eval_samples_jsonl(samples, eval_path)
-        save_eval_samples_jsonl(dev_samples, dev_path)
-        save_eval_samples_jsonl(test_samples, test_path)
-        print(
-            f"     Eval splits: total={len(samples)}, dev={len(dev_samples)}, test={len(test_samples)}"
+        numeric_samples = sorted(
+            (s for s in samples if is_numeric_sample(s.model_dump())),
+            key=lambda s: s.sample_id,
         )
+        if numeric_samples:
+            numeric_path = eval_dir / f"{name}_numeric.jsonl"
+            save_eval_samples_jsonl(numeric_samples, numeric_path)
+            print(f"     Eval samples: total={len(samples)}, numeric={len(numeric_samples)}")
+        else:
+            print(f"     Eval samples: total={len(samples)}")
 
     # Data quality & profiling report
     profile = profile_dataset(
@@ -151,8 +149,6 @@ def main() -> None:
             eval_dir=Path(cfg.paths.eval_data),
             limit=args.limit,
             max_chars=args.max_chars,
-            dev_ratio=args.dev_ratio,
-            seed=args.seed,
         )
 
 

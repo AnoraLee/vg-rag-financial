@@ -245,7 +245,7 @@ def merge_eval_files(
     name: str,
     numeric_only: bool = True,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Join eval files (for example dev and test) into one fixed set, sorted by question id.
+    """Join eval files (or extract numeric questions from a single eval file) into one fixed set, sorted by question id.
 
     With `numeric_only` the set holds exactly the questions the run scripts keep under
     `--numeric-only`. No sampling happens here: the set is every such question.

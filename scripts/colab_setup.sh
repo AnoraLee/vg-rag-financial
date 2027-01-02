@@ -68,7 +68,7 @@ ollama pull "$MODEL" > /dev/null 2>&1 || fail "ollama pull $MODEL failed"
 ollama list | sed 's/^/      /'
 
 step 4 "FinanceBench files"
-if [ -f data/eval/financebench_dev.jsonl ] && [ -f data/eval/financebench_test.jsonl ] &&
+if [ -f data/eval/financebench_eval.jsonl ] &&
   [ -f data/processed/financebench_chunks.jsonl ]; then
   echo "      already there"
 else
@@ -78,7 +78,7 @@ fi
 
 step 5 "the fixed set of 52 numeric questions"
 $PY scripts/12_make_fixed_set.py merge --name financebench_numeric \
-  --inputs data/eval/financebench_dev.jsonl data/eval/financebench_test.jsonl || fail "merge failed"
+  --inputs data/eval/financebench_eval.jsonl || fail "merge failed"
 if ! git diff --quiet -- "$MANIFEST"; then
   git diff --stat -- "$MANIFEST"
   fail "the rebuilt id list differs from the one in the repo: the questions are not the same set"
@@ -111,7 +111,7 @@ cat << EOF
 Run one method at a time: on a T4 the model server and one run fill the memory.
 Start the runs in the background, the most important first, and read each result line as it appears:
   EMBEDDER_DEVICE=cpu DATASET=financebench EVAL_FILE=$EVAL_FILE PREFIX=fb52_14b \\
-    nohup bash scripts/run_dev_all.sh vg_rag single_pass_slots_unchecked single_pass_slots react \\
+    nohup bash scripts/run_all.sh vg_rag single_pass_slots_unchecked single_pass_slots react \\
     retry_on_reject voting self_eval hirec closed_book oracle > /content/fb52r.log 2>&1 &
   tail -f /content/fb52r.log
 Put SAVE_DIR=<a folder on a mounted Google Drive> in front to keep the results when the machine is lost.

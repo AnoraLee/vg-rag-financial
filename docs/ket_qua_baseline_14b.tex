@@ -1,0 +1,111 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T5]{fontenc}
+  \usepackage[utf8]{inputenc}
+\else
+  \usepackage{fontspec}
+  \setmainfont{Times New Roman}
+\fi
+\renewcommand{\tablename}{Bảng}
+
+% Để chèn vào khóa luận, sao chép phần giữa \begin{document} và \end{document}
+% và đảm bảo preamble của khóa luận đã nạp gói booktabs.
+
+\begin{document}
+
+\section{Báo cáo tổng hợp kết quả Baseline Qwen3-14B}
+
+\subsection{Thiết lập thực nghiệm}
+Lượt đánh giá mốc cơ sở (\textit{baseline}) được thực hiện trên toàn bộ bốn tập câu hỏi số cố định với tổng cộng \textbf{302 câu hỏi}, không tách tập \textit{dev} riêng. Các thông số chính của môi trường chạy như sau:
+\begin{itemize}
+    \item \textbf{Mô hình và suy luận:} \texttt{qwen3:14b} qua Ollama \texttt{0.40.26}, độ dài ngữ cảnh \texttt{num\_ctx = 6144}, tắt chế độ suy nghĩ (\texttt{disable\_thinking = true}), mã nguồn tại commit \texttt{721b1fa97a98}.
+    \item \textbf{Quy trình:} RAG một lượt (\texttt{baseline}), mỗi câu thực hiện đúng một bước truy hồi trên chỉ mục lai Qdrant kết hợp mô hình nhúng \texttt{BAAI/bge-m3}, không sử dụng vòng lặp kiểm chứng hay cơ chế từ chối.
+    \item \textbf{Dữ liệu đánh giá (302 câu):} FinanceBench \texttt{numeric} (52 câu), FinQA \texttt{test\_100} (100 câu), TAT-QA \texttt{test\_100} (100 câu) và LOFin \texttt{numeric\_50} (50 câu).
+    \item \textbf{Quy tắc chấm điểm:} Đáp án được tính là đúng khi giá trị số dự đoán khớp với đáp án chuẩn trong sai số tương đối 2\% hoặc sai số tuyệt đối 0,05. Chỉ số \textit{Evid Recall} đo tỷ lệ đoạn bằng chứng chuẩn xuất hiện trong tập đoạn được truy hồi, lấy trung bình trên từng tập. Cả bốn lượt chạy hoàn tất với 0 lỗi thực thi (\texttt{0/302}).
+    \item \textbf{Phần cứng:} Google Colab sử dụng GPU NVIDIA L4 cho FinanceBench và GPU Tesla T4 cho FinQA, TAT-QA và LOFin.
+\end{itemize}
+
+\subsection{Kết quả định lượng trên bốn tập kiểm thử}
+Bảng~\ref{tab:baseline-qwen3-14b} trình bày kết quả baseline Qwen3-14B trên từng tập kiểm thử và tổng hợp toàn bộ 302 câu.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Kết quả Baseline Qwen3-14B trên bốn tập kiểm thử cố định (302 câu).}
+\label{tab:baseline-qwen3-14b}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Tập kiểm thử & Số câu & Đúng & Sai & Acc (\%) & Evid Recall (\%) & Giây/câu & GPU \\
+\midrule
+FinanceBench (\texttt{numeric}) & 52  & 25  & 27  & 48,1 & 80,3 & 16,5 & L4 \\
+FinQA (\texttt{test\_100})      & 100 & 33  & 67  & 33,0 & 74,1 & 26,4 & T4 \\
+TAT-QA (\texttt{test\_100})     & 100 & 42  & 58  & 42,0 & 67,3 & 32,4 & T4 \\
+LOFin (\texttt{numeric\_50})    & 50  & 9   & 41  & 18,0 & 36,0 & 34,9 & T4 \\
+\midrule
+\textbf{Tổng gộp}               & \textbf{302} & \textbf{109} & \textbf{193} & \textbf{36,1} & \textbf{66,6} & \textbf{28,1} & \textbf{L4 / T4} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Trên toàn bộ 302 câu, baseline trả lời đủ 100\% câu hỏi (0 câu từ chối), do đó độ chính xác có chọn lọc bằng đúng độ chính xác toàn tập ($\mathrm{SelAcc} = \mathrm{Acc} = 36{,}1\%$, 109/302 câu đúng). Hiệu năng cao nhất đạt được trên FinanceBench (48,1\%, 25/52 câu) và TAT-QA (42,0\%, 42/100 câu), tiếp theo là FinQA (33,0\%, 33/100 câu), trong khi LOFin thấp nhất với 18,0\% (9/50 câu). Thời gian suy luận dao động từ 5,2 đến 52,6 giây/câu; FinanceBench nhanh hơn đáng kể một phần do được chạy trên GPU NVIDIA L4 thay vì Tesla T4 như ba tập còn lại.
+
+\subsection{Phân tích lỗi trên 193 câu sai}
+Để xác định nguyên nhân khiến baseline chỉ đạt 36,1\%, Bảng~\ref{tab:baseline-errors} phân rã 193 câu sai theo trạng thái truy hồi bằng chứng chuẩn (\textit{Đủ}: recall $= 1$; \textit{Thiếu}: $0 < \text{recall} < 1$; \textit{Mất}: recall $= 0$) và theo phân loại sai số của công cụ chấm (\texttt{answer\_scale.py}).
+
+\begin{table}[htbp]
+\centering\small
+\caption{Phân rã 193 câu sai của Baseline Qwen3-14B theo truy hồi bằng chứng và loại sai số.}
+\label{tab:baseline-errors}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+& & \multicolumn{3}{c}{Trạng thái truy hồi bằng chứng} & \multicolumn{4}{c}{Phân loại sai số} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-9}
+Tập kiểm thử & Sai & Đủ & Thiếu & Mất & Sai giá trị & Ngược dấu & Lệch thang & Không số \\
+\midrule
+FinanceBench & 27  & 16 & 6  & 5  & 27  & 0 & 0 & 0 \\
+FinQA        & 67  & 31 & 27 & 9  & 60  & 3 & 3 & 1 \\
+TAT-QA       & 58  & 27 & 9  & 22 & 53  & 3 & 1 & 1 \\
+LOFin        & 41  & 11 & 0  & 30 & 36  & 0 & 2 & 3 \\
+\midrule
+\textbf{Tổng}         & \textbf{193} & \textbf{85}   & \textbf{42}   & \textbf{66}   & \textbf{176}  & \textbf{6}   & \textbf{6}   & \textbf{5} \\
+\textbf{Tỷ lệ (\%)}   & \textbf{100,0} & \textbf{44,0} & \textbf{21,8} & \textbf{34,2} & \textbf{91,2} & \textbf{3,1} & \textbf{3,1} & \textbf{2,6} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Kết quả phân tích chỉ ra ba điểm nghẽn chính của baseline một lượt:
+\begin{enumerate}
+    \item \textbf{Hạn chế suy luận số học dù đã có đủ bằng chứng:} Có 85/193 câu sai (44,0\%) xảy ra ngay cả khi hệ thống đã truy hồi đủ 100\% bằng chứng chuẩn. Xét riêng 173 câu truy hồi đủ bằng chứng trên toàn bộ bốn tập, baseline chỉ trả lời đúng 88/173 câu (50,9\%). Về mặt sai số, bên cạnh 176 câu sai giá trị khác (91,2\%), ghi nhận 6 câu ngược dấu (3,1\%), 6 câu lệch thang đo hoặc tỷ lệ phần trăm (3,1\% — gồm 3 câu trên FinQA, 1 câu trên TAT-QA và 2 câu trên LOFin) và 5 câu không trích xuất được số (2,6\%).
+    \item \textbf{Nghẽn truy hồi trên kho báo cáo dài (LOFin):} Trên LOFin, 30/41 câu sai (73,2\%) không truy hồi được bất kỳ đoạn bằng chứng chuẩn nào, tương ứng mức \textit{Evid Recall} chỉ đạt 36,0\% và kéo độ chính xác xuống 18,0\%.
+    \item \textbf{Thiếu cơ chế từ chối có kiểm soát:} Baseline luôn xuất đáp án kể cả khi mất hoàn toàn bằng chứng (66 câu sai ở trạng thái recall $= 0$, chỉ 4 câu đúng nhờ suy đoán/trùng hợp). Điều này làm rõ vai trò cần thiết của bước kiểm chứng bằng chứng, cơ chế từ chối trong VG-RAG và việc tinh chỉnh mô hình bằng QLoRA.
+\end{enumerate}
+
+\subsection{Tình trạng tổng thể và bước đối chứng tiếp theo}
+Bảng~\ref{tab:qwen-methods} tổng hợp tiến độ thực nghiệm của mô hình Qwen3-14B trên các phương pháp của dự án. Kết quả baseline 109/302 câu đúng (36,1\%) là mốc so sánh trước fine-tune cho toàn bộ các phương pháp kiểm chứng và mô hình sau tinh chỉnh QLoRA.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Tình trạng kết quả Qwen3-14B theo các phương pháp và cấu hình của dự án.}
+\label{tab:qwen-methods}
+\begin{tabular}{p{0.54\linewidth}p{0.36\linewidth}}
+\toprule
+Phương pháp & Kết quả trên tập kiểm thử (302 câu) \\
+\midrule
+Baseline một lượt & Trước fine-tune: 109/302 câu đúng (36,1\%) \\
+Tinh chỉnh QLoRA (100\% dữ liệu huấn luyện) & Chưa có nhật ký train loss trong kho \\
+HiREC, ReAct & Chưa có số liệu 14B \\
+VG-RAG (mặc định, T9/N2, T18/N1 và biến thể loose) & Chưa có số liệu 14B \\
+Single-pass slots (có và bỏ kiểm chứng cuối) & Chưa có số liệu 14B \\
+Retry-on-reject, Self-eval, Voting & Chưa có số liệu 14B \\
+Closed-book, Oracle retrieval & Chưa có số liệu 14B \\
+Multistep, Verify loop, Single-pass verified & Chưa có số liệu 14B \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% Nguồn số liệu: vg_rag_outputs/721b1fa97a98 (4 báo cáo JSON và 4 trace JSONL đối chiếu bằng answer_scale.py).
+\end{document}

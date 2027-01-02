@@ -45,7 +45,7 @@ def infer_split_from_eval_path(eval_path: str | Path, dataset: str) -> str:
     """Infer a normalized split label from an evaluation JSONL filename.
 
     Examples:
-        ``data/eval/financebench_dev.jsonl`` (dataset ``financebench``) -> ``dev``
+        ``data/eval/financebench_numeric.jsonl`` (dataset ``financebench``) -> ``numeric``
         ``data/eval/lofin_numeric_50.jsonl`` (dataset ``lofin``) -> ``numeric_50``
     """
     stem = Path(eval_path).stem

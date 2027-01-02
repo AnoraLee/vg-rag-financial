@@ -139,22 +139,22 @@ def _eval_row(sample_id: str, gold_answer: str, gold_numeric: float | None) -> d
 
 
 def test_merge_keeps_every_numeric_question_once(tmp_path: Path) -> None:
-    dev, test = tmp_path / "dev.jsonl", tmp_path / "test.jsonl"
-    write_jsonl(dev, [_eval_row("fb_2", "12.5", 12.5), _eval_row("fb_9", "The margin fell.", None)])
-    write_jsonl(test, [_eval_row("fb_1", "$1,577.00", None), _eval_row("fb_3", "No.", None)])
-    manifest, kept = merge_eval_files([dev, test], "financebench_numeric")
+    part1, part2 = tmp_path / "part1.jsonl", tmp_path / "part2.jsonl"
+    write_jsonl(part1, [_eval_row("fb_2", "12.5", 12.5), _eval_row("fb_9", "The margin fell.", None)])
+    write_jsonl(part2, [_eval_row("fb_1", "$1,577.00", None), _eval_row("fb_3", "No.", None)])
+    manifest, kept = merge_eval_files([part1, part2], "financebench_numeric")
     assert manifest["question_ids"] == ["fb_1", "fb_2"]
     assert manifest["size"] == len(kept) == 2
-    everything, _ = merge_eval_files([dev, test], "financebench_all", numeric_only=False)
+    everything, _ = merge_eval_files([part1, part2], "financebench_all", numeric_only=False)
     assert everything["size"] == 4
 
 
 def test_merge_rejects_a_question_that_is_in_two_files(tmp_path: Path) -> None:
-    dev, test = tmp_path / "dev.jsonl", tmp_path / "test.jsonl"
-    write_jsonl(dev, [_eval_row("fb_1", "1", 1.0)])
-    write_jsonl(test, [_eval_row("fb_1", "1", 1.0)])
+    part1, part2 = tmp_path / "part1.jsonl", tmp_path / "part2.jsonl"
+    write_jsonl(part1, [_eval_row("fb_1", "1", 1.0)])
+    write_jsonl(part2, [_eval_row("fb_1", "1", 1.0)])
     with pytest.raises(ValueError):
-        merge_eval_files([dev, test], "financebench_numeric")
+        merge_eval_files([part1, part2], "financebench_numeric")
 
 
 def test_compare_with_manifest_reports_missing_extra_and_repeated() -> None:
@@ -193,7 +193,7 @@ def test_committed_financebench_set_is_well_formed() -> None:
 
 
 def test_committed_financebench_set_can_be_rebuilt_from_the_prepared_files() -> None:
-    inputs = [EVAL_DIR / "financebench_dev.jsonl", EVAL_DIR / "financebench_test.jsonl"]
+    inputs = [EVAL_DIR / "financebench_eval.jsonl"]
     if not all(path.exists() for path in inputs):
         pytest.skip("the prepared FinanceBench files are not on this machine (data/eval/*.jsonl is git-ignored)")
     committed = json.loads(FB_MANIFEST.read_text(encoding="utf-8"))
